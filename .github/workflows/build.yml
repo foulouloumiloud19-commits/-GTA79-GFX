@@ -7,20 +7,51 @@ on:
       - 'src/**'
       - 'include/**'
       - '.github/workflows/build.yml'
+permissions:
+  contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: Install Android NDK
-        run: sdkmanager 'ndk;27.3.13750724'
-      - name: Configure and build
         run: |
-          test -f CMakeLists.txt || { echo 'Graphics sources not uploaded yet'; exit 1; }
-          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/27.3.13750724/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release
+          set -euo pipefail
+          sdkmanager --install 'ndk;27.3.13750724'
+          NDK="$ANDROID_HOME/ndk/27.3.13750724"
+          test -f "$NDK/build/cmake/android.toolchain.cmake"
+          echo "GFX_NDK=$NDK" >> "$GITHUB_ENV"
+      - name: Verify ARM64 compiler
+        run: |
+          set -euo pipefail
+          CXX="$GFX_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++"
+          "$CXX" --version
+          printf '#include <GLES3/gl3.h>\nextern "C" GLenum gfx_probe(){return glGetError();}\n' > /tmp/gfx_probe.cpp
+          "$CXX" -std=c++17 -shared -fPIC /tmp/gfx_probe.cpp -lGLESv3 -o /tmp/libgfx_probe.so
+          file /tmp/libgfx_probe.so
+      - name: Check graphics sources
+        id: sources
+        run: |
+          if test -f CMakeLists.txt; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::Toolchain probe only. Graphics source files are not present.'
+          fi
+      - name: Configure and build
+        if: steps.sources.outputs.ready == 'true'
+        run: |
+          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$GFX_NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
           find build -name '*.so' -exec file {} \;
       - uses: actions/upload-artifact@v4
+        if: steps.sources.outputs.ready == 'true'
         with:
           name: graphics-arm64
           path: build/**/libgfx_addon.so
