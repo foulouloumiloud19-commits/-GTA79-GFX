@@ -30,11 +30,14 @@ void main(){
  vec3 viewDir=normalize(uCamera-vWorldPosition);
  float fresnel=0.04+0.96*pow(1.0-clamp(dot(n,viewDir),0.0,1.0),5.0);
  vec3 reflected=texture(uReflection,clamp(vUV+ripple,0.0,1.0)).rgb;
+ // Procedural ripple highlight, independent of external ripple textures.
+ float ring=pow(max(wave,0.0),3.0)*puddle*clamp(uRain,0.0,1.0);
  vec3 color=base.rgb*(1.0-0.25*wet);
  color=mix(color,reflected,clamp(wet*(0.15+0.65*puddle)*fresnel,0.0,0.8));
  vec3 h=normalize(viewDir+normalize(uSunDirection));
  color+=vec3(1.0,0.93,0.8)*pow(max(dot(n,h),0.0),96.0)*wet*0.2;
- fragColor=vec4(color,base.a);
+ color+=vec3(0.16,0.19,0.22)*ring*(0.25+0.75*fresnel);
+ fragColor=vec4(clamp(color,0.0,1.0),base.a);
 }
 )GLSL";
 }
