@@ -19,12 +19,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android NDK
         run: |
           set -euo pipefail
-          sdkmanager --install 'ndk;27.3.13750724'
-          NDK="$ANDROID_HOME/ndk/27.3.13750724"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK="$SDK/ndk/27.3.13750724"
+          if ! test -f "$NDK/build/cmake/android.toolchain.cmake"; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --install 'ndk;27.3.13750724'
+          fi
           test -f "$NDK/build/cmake/android.toolchain.cmake"
           echo "GFX_NDK=$NDK" >> "$GITHUB_ENV"
       - name: Verify ARM64 compiler
