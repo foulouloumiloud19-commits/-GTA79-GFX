@@ -11,7 +11,7 @@ struct Host {
 }
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- if(!host.swap) return eglSwapBuffers(display,surface);
+ if(!host.swap) return EGL_FALSE;
  void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
   const void* rain=dlsym(game,"_ZN8CWeather4RainE");
