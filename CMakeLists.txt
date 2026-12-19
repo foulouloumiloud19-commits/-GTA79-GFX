@@ -8,4 +8,4 @@ add_library(gfx_bridge SHARED src/host_bridge.cpp src/weather.cpp src/wet_shader
 set_target_properties(gfx_bridge PROPERTIES OUTPUT_NAME GFX)
 target_compile_features(gfx_bridge PRIVATE cxx_std_17)
 target_compile_options(gfx_bridge PRIVATE -Wall -Wextra -Werror -O2)
-target_link_libraries(gfx_bridge PRIVATE EGL dl)
+target_link_libraries(gfx_bridge PRIVATE EGL dl log)
