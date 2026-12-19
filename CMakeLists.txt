@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.18)
+project(GTA79Gfx LANGUAGES CXX)
+add_library(gfx_addon SHARED src/weather.cpp)
+target_compile_features(gfx_addon PRIVATE cxx_std_17)
+target_compile_options(gfx_addon PRIVATE -Wall -Wextra -Werror -O2)
+target_link_libraries(gfx_addon PRIVATE GLESv3 EGL)
