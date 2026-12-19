@@ -25,7 +25,7 @@ extern "C" void gfx_frame_effect(float wet,float rain) {
  if(a && !glIsVertexArray(a))a=0;
  if(!p){
  GLuint v=shader(GL_VERTEX_SHADER,"#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0,1);}");
- GLuint f=shader(GL_FRAGMENT_SHADER,"#version 300 es\nprecision mediump float;uniform float wet;uniform float rain;uniform float t;out vec4 color;void main(){vec2 q=gl_FragCoord.xy;float col=floor((q.x+q.y*0.17)/19.0);float h=fract(sin(col*127.1)*43758.5453);float x=fract((q.x+q.y*0.17)/19.0);float y=fract(q.y/110.0+t*(3.0+h*2.0)+h);float streak=(1.0-smoothstep(0.015,0.065,abs(x-0.5)))*smoothstep(0.0,0.1,y)*(1.0-smoothstep(0.22,0.42,y))*step(0.48,h)*rain;float a=wet*0.045; color=vec4(mix(vec3(0.08,0.13,0.19),vec3(0.70,0.78,0.85),streak),max(a,streak*0.30));}");
+ GLuint f=shader(GL_FRAGMENT_SHADER,"#version 300 es\nprecision highp float;uniform float wet;uniform float rain;uniform float t;out vec4 color;void main(){vec2 q=gl_FragCoord.xy;float col=floor((q.x+q.y*0.17)/19.0);float h=fract(sin(col*127.1)*43758.5453);float x=fract((q.x+q.y*0.17)/19.0);float y=fract(q.y/110.0+t*(3.0+h*2.0)+h);float streak=(1.0-smoothstep(0.015,0.065,abs(x-0.5)))*smoothstep(0.0,0.1,y)*(1.0-smoothstep(0.22,0.42,y))*step(0.28,h)*rain;float a=wet*0.025; color=vec4(mix(vec3(0.08,0.13,0.19),vec3(0.70,0.78,0.85),streak),max(a,streak*0.55));}");
  if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return;}
  p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);
  GLint ok=0;glGetProgramiv(p,GL_LINK_STATUS,&ok);if(!ok){glDeleteProgram(p);p=0;return;}
@@ -41,7 +41,7 @@ extern "C" void gfx_frame_effect(float wet,float rain) {
  for(int i=0;i<6;++i){states[i]=glIsEnabled(caps[i]);glDisable(caps[i]);}
  glBindVertexArray(a);
  glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_FALSE);glEnable(GL_BLEND);glBlendEquation(GL_FUNC_ADD);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
- glUseProgram(p);glUniform1f(wetLocation,wet);glUniform1f(rainLocation,rain);static const auto start=std::chrono::steady_clock::now();glUniform1f(timeLocation,std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count());glDrawArrays(GL_TRIANGLES,0,3);
+ glUseProgram(p);glUniform1f(wetLocation,wet);glUniform1f(rainLocation,rain);static const auto start=std::chrono::steady_clock::now();glUniform1f(timeLocation,std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count(),600.f));glDrawArrays(GL_TRIANGLES,0,3);
  glUseProgram(static_cast<GLuint>(old));glBindVertexArray(static_cast<GLuint>(vao));
  glBlendFuncSeparate(src,dst,sa,da);glBlendEquationSeparate(eq,eqa);glColorMask(mask[0],mask[1],mask[2],mask[3]);
  for(int i=0;i<6;++i){if(states[i])glEnable(caps[i]);else glDisable(caps[i]);}
