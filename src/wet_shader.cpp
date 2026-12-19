@@ -15,15 +15,17 @@ uniform float uWetness;
 uniform float uRain;
 uniform float uTime;
 out vec4 fragColor;
+float hash2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float noise2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash2(i),hash2(i+vec2(1,0)),f.x),mix(hash2(i+vec2(0,1)),hash2(i+vec2(1,1)),f.x),f.y);}
 void main(){
  vec4 base=texture(uBaseColor,vUV);
  vec3 n=normalize(vWorldNormal);
  float mask=texture(uRoadMask,vUV).r*smoothstep(0.65,0.95,n.z);
  float wet=clamp(uWetness,0.0,1.0)*mask;
  vec2 p=vWorldPosition.xy;
- float pattern=sin(p.x*1.7)*sin(p.y*2.1);
- float puddle=smoothstep(0.42,0.85,uWetness+pattern*0.13)*mask;
- float wave=sin(length(fract(p*2.8)-0.5)*40.0-uTime*9.0);
+ float pattern=0.7*noise2(p*0.65)+0.3*noise2(p*2.4);
+ float puddle=smoothstep(0.48,0.62,uWetness*0.7+pattern*0.45)*mask*smoothstep(0.15,0.5,uWetness);
+ vec2 cell=floor(p*2.8);float age=fract(uTime*0.9+hash2(cell));float dist=length(fract(p*2.8)-0.5);float wave=sin((dist-age*0.65)*55.0)*exp(-abs(dist-age*0.65)*24.0)*(1.0-age);
  vec2 ripple=vec2(wave,cos(wave*2.0))*0.003*puddle*uRain;
  vec3 viewDir=normalize(uCamera-vWorldPosition);
  float fresnel=0.04+0.96*pow(1.0-clamp(dot(n,viewDir),0.0,1.0),5.0);
