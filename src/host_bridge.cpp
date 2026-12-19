@@ -9,7 +9,7 @@ extern "C" int gfx_sync_host_weather(float,float);
 namespace {
 using Swap = EGLBoolean (*)(EGLDisplay,EGLSurface);
 struct Host {
- void* original = dlopen("libGFX_original.so",RTLD_NOW|RTLD_LOCAL);
+ void* original = [](){ void* p=dlopen("libOFX.so",RTLD_NOW|RTLD_LOCAL); return p ? p : dlopen("libGFX_original.so",RTLD_NOW|RTLD_LOCAL); }();
  Swap swap = original ? reinterpret_cast<Swap>(dlsym(original,"gfxSwapBuffers")) : nullptr;
 };
 }
@@ -25,6 +25,13 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
  if(eglGetCurrentDisplay()!=display || eglGetCurrentSurface(EGL_DRAW)!=surface) return host.swap(display,surface);
  void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
+  static thread_local bool roadReported=false;
+  if(!roadReported) {
+   void* roads=dlsym(game,"_ZN9CRenderer11RenderRoadsEv");
+   void* shaderBuilder=dlsym(game,"_ZN8RQShader11BuildSourceEjPPKcS2_");
+   __android_log_print(ANDROID_LOG_INFO,"GTA80","Road renderer symbol: %s; shader builder symbol: %s",roads?"resolved":"missing",shaderBuilder?"resolved":"missing");
+   roadReported=true;
+  }
   const void* rain=dlsym(game,"_ZN8CWeather4RainE");
   const void* wet=dlsym(game,"_ZN8CWeather8WetRoadsE");
   if(rain && wet) {
