@@ -3,6 +3,7 @@
 #include <cstring>
 #include <android/log.h>
 extern "C" const char* gfx_wet_fragment_shader();
+extern "C" float gfx_current_wetness();
 extern "C" void gfx_frame_effect(float,float);
 extern "C" int gfx_sync_host_weather(float,float);
 namespace {
@@ -30,7 +31,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    float r,w;
    std::memcpy(&r,rain,sizeof(r));
    std::memcpy(&w,wet,sizeof(w));
-   if(gfx_sync_host_weather(r,w)) gfx_frame_effect(w,r);
+   if(gfx_sync_host_weather(r,w)) gfx_frame_effect(gfx_current_wetness(),r);
   }
   dlclose(game);
  }
