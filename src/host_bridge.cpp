@@ -21,6 +21,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
   reported=true;
  }
  if(!host.swap) return EGL_FALSE;
+ if(eglGetCurrentDisplay()!=display || eglGetCurrentSurface(EGL_DRAW)!=surface) return host.swap(display,surface);
  void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
   const void* rain=dlsym(game,"_ZN8CWeather4RainE");
