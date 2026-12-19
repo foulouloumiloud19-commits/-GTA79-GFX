@@ -1,6 +1,8 @@
 #include <EGL/egl.h>
 #include <dlfcn.h>
 #include <cstring>
+#include <android/log.h>
+extern "C" const char* gfx_wet_fragment_shader();
 extern "C" int gfx_sync_host_weather(float,float);
 namespace {
 using Swap = EGLBoolean (*)(EGLDisplay,EGLSurface);
@@ -11,6 +13,12 @@ struct Host {
 }
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
+ static thread_local bool reported=false;
+ if(!reported && host.swap) {
+  const char* shader=gfx_wet_fragment_shader();
+  __android_log_print(ANDROID_LOG_INFO,"GTA79","Bridge active; wet shader source %s",shader && *shader ? "available" : "missing");
+  reported=true;
+ }
  if(!host.swap) return EGL_FALSE;
  void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
