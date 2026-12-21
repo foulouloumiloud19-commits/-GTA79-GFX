@@ -20,6 +20,7 @@ struct Host {
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cstdint>
+#include <cstdio>
 namespace {
 using RoadFn=void(*)();
 using ElementsFn=void(*)(GLenum,GLsizei,GLenum,const void*);
@@ -69,11 +70,15 @@ template<class F> bool replaceSlot(uintptr_t address,F expected,F replacement,F&
  auto slot=reinterpret_cast<F*>(address);
  if(*slot!=expected || !expected) return false;
  long page=sysconf(_SC_PAGESIZE); if(page<=0) return false;
+ int prot=0; FILE* maps=std::fopen("/proc/self/maps","r"); if(!maps) return false;
+ char line[512], perms[5]; unsigned long lo,hi;
+ while(std::fgets(line,sizeof(line),maps)) { if(std::sscanf(line,"%lx-%lx %4s",&lo,&hi,perms)==3 && address>=lo && address+sizeof(F)<=hi) { prot=(perms[0]=='r'?PROT_READ:0)|(perms[1]=='w'?PROT_WRITE:0)|(perms[2]=='x'?PROT_EXEC:0); break; } }
+ std::fclose(maps); if(!(prot&PROT_READ) || (prot&PROT_EXEC)) return false;
  auto base=address & ~static_cast<uintptr_t>(page-1);
  if(mprotect(reinterpret_cast<void*>(base),page,PROT_READ|PROT_WRITE)!=0) return false;
  original=expected;
  __atomic_store_n(slot,replacement,__ATOMIC_RELEASE);
- if(mprotect(reinterpret_cast<void*>(base),page,PROT_READ)!=0)
+ if(mprotect(reinterpret_cast<void*>(base),page,prot)!=0)
   __android_log_print(ANDROID_LOG_WARN,"GTA79","GOT protection restore failed");
  return true;
 }
