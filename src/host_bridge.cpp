@@ -48,7 +48,17 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    std::memcpy(&w,wet,sizeof(w));
    // Synchronize weather only. Swap is also called for menus and interiors.
    // Never draw a fullscreen rain overlay without a validated world render pass.
-   if(std::isfinite(r) && std::isfinite(w)) gfx_sync_host_weather(r,w);
+   // Read-only area and cull-zone queries; never modify native weather.
+   using Query = bool (*)();
+   auto outside = reinterpret_cast<Query>(dlsym(game,"_ZN5CGame25CanSeeOutSideFromCurrAreaEv"));
+   auto cameraDry = reinterpret_cast<Query>(dlsym(game,"_ZN10CCullZones9CamNoRainEv"));
+   auto playerDry = reinterpret_cast<Query>(dlsym(game,"_ZN10CCullZones12PlayerNoRainEv"));
+   if(std::isfinite(r) && std::isfinite(w)) {
+    // Fail closed if the area interface is unavailable.
+    const bool outdoor = outside && outside();
+    const bool rainAllowed = outdoor && cameraDry && playerDry && !cameraDry() && !playerDry();
+    gfx_sync_host_weather(rainAllowed ? r : 0.0f, outdoor ? w : 0.0f);
+   }
   }
   dlclose(game);
  }
