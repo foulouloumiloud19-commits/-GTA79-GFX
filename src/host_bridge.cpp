@@ -33,8 +33,8 @@ namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA90","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA90_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA90_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA91","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA91_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA91_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -98,7 +98,7 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
  if(!uv.empty()) ++uvShaders;
  s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
  if(!uv.empty()) {
-  s+="mediump vec2 p="+uv+"*2.2; mediump float n=0.5+0.25*sin(p.x*6.283+sin(p.y*3.1))+0.25*sin(p.y*5.7+sin(p.x*2.3)); mediump float puddle=smoothstep(0.65,0.85,n)*smoothstep(0.25,0.85,gtaWet); mediump vec2 q=fract(p*3.0)-0.5; mediump float age=fract(gtaTime*1.2+fract(sin(dot(floor(p*3.0),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.015,0.055,abs(length(q)-age*0.55)))*(1.0-age); gl_FragColor.rgb*=1.0-0.15*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.55+vec3(0.22,0.26,0.30),puddle*0.55); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.004*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.25); } gl_FragColor.rgb+=vec3(0.08,0.10,0.12)*ring*puddle*gtaRain;";
+  s+="highp vec2 p="+uv+"*vec2(0.48,0.22); highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.30+0.40*seed,0.40+0.20*fract(seed*17.37)); highp vec2 d=(f-center)/vec2(0.24,0.38); highp float edge=length(d)+0.10*sin(f.x*23.0+f.y*17.0)+0.06*sin(f.y*41.0); mediump float puddle=(1.0-smoothstep(0.75,1.0,edge))*step(0.78,seed)*smoothstep(0.30,0.90,gtaWet); highp vec2 q=fract(p*vec2(5.0,10.0))-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*vec2(5.0,10.0)),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.12*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.58+vec3(0.12,0.15,0.18),puddle*0.75); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.001*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.30); } gl_FragColor.rgb+=vec3(0.06,0.07,0.08)*ring*puddle*gtaRain;";
  } else {
   s+="gl_FragColor.rgb*=1.0-0.08*gtaWet;";
  }
@@ -152,7 +152,7 @@ void roadPass() {
  }
  static thread_local float accumulated=0; static thread_local auto last=std::chrono::steady_clock::now();
  auto now=std::chrono::steady_clock::now(); float dt=std::fmin(0.25f,std::chrono::duration<float>(now-last).count()); last=now;
- float target=roadWet; float rate=target>accumulated?0.055f:0.035f;
+ float target=roadRain>0.08f?roadWet:0.0f; float rate=target>accumulated?0.0125f:0.004f;
  accumulated+=std::fmax(-rate*dt,std::fmin(rate*dt,target-accumulated));
  roadWet=(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) ? accumulated : 0.0f;
  void* q=queueGlobal?*queueGlobal:nullptr;
@@ -264,7 +264,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA90 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA91 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
