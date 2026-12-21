@@ -27,12 +27,14 @@ struct Host {
 #include <cerrno>
 #include <atomic>
 #include <regex>
+#include <mutex>
+#include <vector>
 namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA86","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA86_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA86_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA87","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA87_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA87_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -47,6 +49,16 @@ ElementsFn elementsOriginal=nullptr;
 ArraysFn arraysOriginal=nullptr;
 thread_local float roadWet=0, roadRain=0;
 thread_local bool inRoad=false;
+std::atomic<unsigned> queuedRanges{0}, queuedDraws{0}, sceneCaptures{0}, sceneBindings{0}, wetUniformDraws{0}, queueFlushes{0};
+using QueueCommand=void(*)(char**); using QueueFlush=void(*)(void*);
+QueueCommand indexedCommand=nullptr, arraysCommand=nullptr; QueueFlush flushOriginal=nullptr;
+void** queueGlobal=nullptr; void* hookedQueue=nullptr;
+struct RoadRange { uintptr_t lo,hi; float wet,rain; }; std::mutex rangeMutex; std::vector<RoadRange> ranges;
+uintptr_t queueCursor(void* q,size_t offset){uintptr_t v=0;if(q)std::memcpy(&v,static_cast<char*>(q)+offset,sizeof(v));return v;}
+void queueFlush(void* q){flushOriginal(q);if(q==hookedQueue){std::lock_guard<std::mutex> lock(rangeMutex);ranges.clear();++queueFlushes;}}
+void runRoadCommand(char** p,QueueCommand original){float ow=roadWet,orr=roadRain;bool os=inRoad; if(!os && p && *p){uintptr_t address=reinterpret_cast<uintptr_t>(*p);std::lock_guard<std::mutex> lock(rangeMutex);for(auto it=ranges.begin();it!=ranges.end();){if(address>=it->hi){it=ranges.erase(it);continue;}if(address>=it->lo && address<it->hi){roadWet=it->wet;roadRain=it->rain;inRoad=true;++queuedDraws;break;}++it;}} original(p);roadWet=ow;roadRain=orr;inRoad=os;}
+void indexedQueued(char** p){runRoadCommand(p,indexedCommand);}
+void arraysQueued(char** p){runRoadCommand(p,arraysCommand);}
 thread_local GLuint sceneTex=0;
 thread_local EGLContext sceneContext=EGL_NO_CONTEXT;
 thread_local int sceneW=0,sceneH=0;
@@ -58,9 +70,9 @@ void captureScene(EGLSurface surface) {
  glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex); if(!sceneTex) glGenTextures(1,&sceneTex); if(!sceneTex)return;
  glBindTexture(GL_TEXTURE_2D,sceneTex); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
  if(w!=sceneW||h!=sceneH){glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,0,0,w,h,0);sceneW=w;sceneH=h;}else glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,w,h);
- glBindTexture(GL_TEXTURE_2D,tex); sceneReady=true;
+ glBindTexture(GL_TEXTURE_2D,tex); sceneReady=true;++sceneCaptures;
 }
-struct SceneBinding { GLint active=0,old=0; bool bound=false; SceneBinding(){if(!inRoad||roadWet<=0.02f||!sceneReady||eglGetCurrentContext()!=sceneContext)return; GLint p=0,units=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);if(!p)return; GLint loc=glGetUniformLocation(p,"gtaScene");if(loc<0)return; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);if(units<8)return; GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count); for(GLint i=0;i<count;++i){GLchar name[256];GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);if(type==GL_SAMPLER_2D||type==GL_SAMPLER_CUBE){if(std::strcmp(name,"gtaScene")==0)continue; if(size!=1)return;GLint l=glGetUniformLocation(p,name),v=0;if(l>=0){glGetUniformiv(p,l,&v);if(v==7)return;}}else if(type==GL_SAMPLER_3D||type==GL_SAMPLER_2D_ARRAY||type==GL_SAMPLER_2D_SHADOW)return;} glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,sceneTex);glUniform1i(loc,7); GLint z=glGetUniformLocation(p,"gtaSceneSize");if(z>=0)glUniform2f(z,sceneW,sceneH); GLint a=glGetUniformLocation(p,"gtaSceneOn");if(a>=0)glUniform1f(a,1);bound=true;} ~SceneBinding(){if(!bound)return;glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(active);} };
+struct SceneBinding { GLint active=0,old=0; bool bound=false; SceneBinding(){if(!inRoad||roadWet<=0.02f||!sceneReady||eglGetCurrentContext()!=sceneContext)return; GLint p=0,units=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);if(!p)return; GLint loc=glGetUniformLocation(p,"gtaScene");if(loc<0)return; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);if(units<8)return; GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count); for(GLint i=0;i<count;++i){GLchar name[256];GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);if(type==GL_SAMPLER_2D||type==GL_SAMPLER_CUBE){if(std::strcmp(name,"gtaScene")==0)continue; if(size!=1)return;GLint l=glGetUniformLocation(p,name),v=0;if(l>=0){glGetUniformiv(p,l,&v);if(v==7)return;}}else if(type==GL_SAMPLER_3D||type==GL_SAMPLER_2D_ARRAY||type==GL_SAMPLER_2D_SHADOW)return;} glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,sceneTex);glUniform1i(loc,7); GLint z=glGetUniformLocation(p,"gtaSceneSize");if(z>=0)glUniform2f(z,sceneW,sceneH); GLint a=glGetUniformLocation(p,"gtaSceneOn");if(a>=0)glUniform1f(a,1);bound=true;++sceneBindings;} ~SceneBinding(){if(!bound)return;glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(active);} };
 const float* nativeWet=nullptr;
 const float* nativeRain=nullptr;
 std::atomic<unsigned> wetDraws{0}, uvShaders{0};
@@ -96,7 +108,7 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
 void wetUniforms() {
  GLint p=0; glGetIntegerv(GL_CURRENT_PROGRAM,&p); if(p<=0) return;
  GLint w=glGetUniformLocation(p,"gtaWet"); if(w<0) return;
- ++uniformHits; glUniform1f(w,roadWet); GLint on=glGetUniformLocation(p,"gtaSceneOn");if(on>=0)glUniform1f(on,0);
+ ++uniformHits; if(roadWet>0.02f)++wetUniformDraws; glUniform1f(w,roadWet); GLint on=glGetUniformLocation(p,"gtaSceneOn");if(on>=0)glUniform1f(on,0);
  static auto start=std::chrono::steady_clock::now();
  GLint t=glGetUniformLocation(p,"gtaTime"); if(t>=0) glUniform1f(t,std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count());
  GLint r=glGetUniformLocation(p,"gtaRain"); if(r>=0) glUniform1f(r,roadRain);
@@ -131,14 +143,25 @@ struct WetBlend {
  }
 };
 void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { ++drawCalls; if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); SceneBinding scene; WetBlend b; elementsOriginal(m,n,t,p); }
-void roadDrawArrays(GLenum m,GLint first,GLsizei n) { ++drawCalls; wetUniforms(); WetBlend b; arraysOriginal(m,first,n); }
+void roadDrawArrays(GLenum m,GLint first,GLsizei n) { ++drawCalls; if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); SceneBinding scene; WetBlend b; arraysOriginal(m,first,n); }
 void roadPass() {
  ++roadCalls; float old=roadWet, oldRain=roadRain; bool oldScope=inRoad; inRoad=true; roadWet=0; roadRain=0;
  if(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) {
   float w=nativeWet?*nativeWet:wetValue(); if(std::isfinite(w)) roadWet=w<0?0:w>1?1:w;
   float r=nativeRain?*nativeRain:0; if(std::isfinite(r)) roadRain=r<0?0:r>1?1:r;
  }
- roadOriginal(); roadWet=old; roadRain=oldRain; inRoad=oldScope;
+ void* q=queueGlobal?*queueGlobal:nullptr;
+ uintptr_t begin=q==hookedQueue?queueCursor(q,0x448):0;
+ unsigned generation=queueFlushes.load();
+ roadOriginal();
+ if(begin && roadWet>0.02f && q==*queueGlobal && generation==queueFlushes.load()){
+  uintptr_t end=queueCursor(q,0x448), limit=queueCursor(q,0x428), start=queueCursor(q,0x420);
+  if(begin>=start && end>begin && end<=limit && end-begin<16*1024*1024){
+   std::lock_guard<std::mutex> lock(rangeMutex);
+   if(ranges.size()<128){ranges.push_back({begin,end,roadWet,roadRain});++queuedRanges;}
+  }
+ }
+ roadWet=old; roadRain=oldRain; inRoad=oldScope;
 }
 template<class F> bool replaceSlot(uintptr_t address,F expected,F replacement,F& original) {
  auto slot=reinterpret_cast<F*>(address);
@@ -192,6 +215,20 @@ void enableNativeGraphics(void* game) {
  }
 }
 
+void installQueueBridge(void* game,uintptr_t base){
+ queueGlobal=reinterpret_cast<void**>(dlsym(game,"renderQueue"));
+ auto idx=reinterpret_cast<QueueCommand>(dlsym(game,"_Z24RQ_Command_rqDrawIndexedRPc"));
+ auto arr=reinterpret_cast<QueueCommand>(dlsym(game,"_Z27RQ_Command_rqDrawNonIndexedRPc"));
+ auto flush=reinterpret_cast<QueueFlush>(dlsym(game,"_ZN11RenderQueue5FlushEv"));
+ if(!queueGlobal||!idx||!arr||!flush||!*queueGlobal)return;
+ if(reinterpret_cast<uintptr_t>(idx)-base!=0x780e0c||reinterpret_cast<uintptr_t>(arr)-base!=0x7810a4||reinterpret_cast<uintptr_t>(flush)-base!=0x77da14||reinterpret_cast<uintptr_t>(queueGlobal)-base!=0xcfa5a0)return;
+ auto q=reinterpret_cast<uintptr_t>(*queueGlobal);
+ if(!replaceSlot(base+0x82a8c0,flush,&queueFlush,flushOriginal))return;
+ bool a=replaceSlot(q+0x70,idx,&indexedQueued,indexedCommand);
+ bool b=replaceSlot(q+0x78,arr,&arraysQueued,arraysCommand);
+ if(a&&b)hookedQueue=*queueGlobal;
+ runtimeLog("RenderQueue road bridge: %s",a&&b?"installed":"rejected");
+}
 void installRoadBlend(void* game) {
  static bool attempted=false; if(attempted) return; attempted=true;
  auto road=reinterpret_cast<RoadFn>(dlsym(game,"_ZN9CRenderer11RenderRoadsEv"));
@@ -210,6 +247,7 @@ void installRoadBlend(void* game) {
  if(!replaceSlot(base+0x838290,a,&roadDrawArrays,arraysOriginal)) return;
  bool ok=replaceSlot(base+0x82ff30,road,&roadPass,roadOriginal);
  if(ok) {
+  installQueueBridge(game,base);
   auto source=reinterpret_cast<SourceFn>(dlsym(game,"glShaderSource"));
   bool shaderHook=replaceSlot(base+0x838340,source,&wetSource,sourceOriginal);
   runtimeLog("Wet shader source hook: %s",shaderHook?"installed":"rejected");
@@ -220,7 +258,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA86 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA87 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
@@ -279,7 +317,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     gfx_sync_host_weather(rainAllowed ? r : 0.0f, outdoor ? w : 0.0f);
     static thread_local auto next=std::chrono::steady_clock::now();
     auto now=std::chrono::steady_clock::now();
-    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load()); }
+    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u queuedRanges=%u queuedDraws=%u wetUniformDraws=%u sceneCaptures=%u sceneBindings=%u queueFlushes=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load(),queuedRanges.load(),queuedDraws.load(),wetUniformDraws.load(),sceneCaptures.load(),sceneBindings.load(),queueFlushes.load()); }
    }
   }
   if(gfx_current_wetness()>0.02f) captureScene(surface); else sceneReady=false;
