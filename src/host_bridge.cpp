@@ -21,6 +21,8 @@ struct Host {
 #include <unistd.h>
 #include <cstdint>
 #include <cstdio>
+#include <chrono>
+#include <string>
 namespace {
 using RoadFn=void(*)();
 using ElementsFn=void(*)(GLenum,GLsizei,GLenum,const void*);
@@ -29,6 +31,29 @@ RoadFn roadOriginal=nullptr;
 ElementsFn elementsOriginal=nullptr;
 ArraysFn arraysOriginal=nullptr;
 thread_local float roadWet=0;
+using SourceFn=void(*)(GLuint,GLsizei,const GLchar* const*,const GLint*);
+SourceFn sourceOriginal=nullptr;
+[[maybe_unused]] void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
+ if(!sourceOriginal) return;
+ GLint type=0; glGetShaderiv(shader,GL_SHADER_TYPE,&type);
+ if(type!=GL_FRAGMENT_SHADER || count<=0 || !strings) { sourceOriginal(shader,count,strings,lengths); return; }
+ std::string s;
+ for(GLsizei i=0;i<count;++i) { if(!strings[i]) { sourceOriginal(shader,count,strings,lengths); return; } if(lengths && lengths[i]>=0) s.append(strings[i],static_cast<size_t>(lengths[i])); else s+=strings[i]; }
+ if(s.find("gl_FragColor")==std::string::npos || s.find("#version 300")!=std::string::npos || s.find("gl_FragData")!=std::string::npos) { sourceOriginal(shader,count,strings,lengths); return; }
+ auto pos=s.find("main"); if(pos==std::string::npos || s.find("main",pos+4)!=std::string::npos) { sourceOriginal(shader,count,strings,lengths); return; }
+ s.replace(pos,4,"gtaOriginalMain");
+ s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){ mediump vec2 p=gl_FragCoord.xy; mediump float n=sin(p.x*0.031)*sin(p.y*0.027); mediump float puddle=smoothstep(0.42,0.75,(n*0.5+0.5)*gtaWet); mediump float ring=pow(max(0.0,sin(length(mod(p,24.0)-12.0)*1.5-gtaTime*6.0)),8.0); gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(0.55,0.62,0.72),puddle*0.18)+vec3(ring*puddle*gtaRain*0.04); }}\n";
+ const GLchar* src=s.c_str(); sourceOriginal(shader,1,&src,nullptr);
+}
+void wetUniforms() {
+ GLint p=0; glGetIntegerv(GL_CURRENT_PROGRAM,&p); if(p<=0) return;
+ GLint w=glGetUniformLocation(p,"gtaWet"); if(w<0) return;
+ glUniform1f(w,roadWet);
+ static auto start=std::chrono::steady_clock::now();
+ GLint t=glGetUniformLocation(p,"gtaTime"); if(t>=0) glUniform1f(t,std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count());
+ GLint r=glGetUniformLocation(p,"gtaRain"); if(r>=0) glUniform1f(r,roadWet);
+}
+
 float (*wetValue)()=gfx_current_wetness;
 using AreaQuery=bool(*)();
 AreaQuery outsideQuery=nullptr, cameraDryQuery=nullptr, playerDryQuery=nullptr;
@@ -57,8 +82,8 @@ struct WetBlend {
   if(!enabled) glDisable(GL_BLEND);
  }
 };
-void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { WetBlend b; elementsOriginal(m,n,t,p); }
-void roadDrawArrays(GLenum m,GLint first,GLsizei n) { WetBlend b; arraysOriginal(m,first,n); }
+void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { wetUniforms(); WetBlend b; elementsOriginal(m,n,t,p); }
+void roadDrawArrays(GLenum m,GLint first,GLsizei n) { wetUniforms(); WetBlend b; arraysOriginal(m,first,n); }
 void roadPass() {
  float old=roadWet; roadWet=0;
  if(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) {
