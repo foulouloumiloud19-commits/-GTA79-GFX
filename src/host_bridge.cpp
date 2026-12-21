@@ -40,6 +40,17 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    __android_log_print(ANDROID_LOG_INFO,"GTA80","Host graphics ABI: %u/%u interfaces resolved",resolved,static_cast<unsigned>(sizeof(required)/sizeof(required[0])));
    roadReported=true;
   }
+  // Read-only runtime state probe; no unverified shader activation.
+  static thread_local int lastState=-2147483647;
+  const void* state=dlsym(game,"gGameState");
+  if(state) {
+   int current;
+   std::memcpy(&current,state,sizeof(current));
+   if(current!=lastState) {
+    __android_log_print(ANDROID_LOG_INFO,"GTA79_GFX","gGameState=%d",current);
+    lastState=current;
+   }
+  }
   const void* rain=dlsym(game,"_ZN8CWeather4RainE");
   const void* wet=dlsym(game,"_ZN8CWeather8WetRoadsE");
   if(rain && wet) {
