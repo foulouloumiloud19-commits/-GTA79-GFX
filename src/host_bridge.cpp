@@ -38,7 +38,9 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    float r,w;
    std::memcpy(&r,rain,sizeof(r));
    std::memcpy(&w,wet,sizeof(w));
-   if(gfx_sync_host_weather(r,w)) gfx_frame_effect(gfx_current_wetness(),r);
+   // Synchronize weather only. Swap is also called for menus and interiors.
+   // Never draw a fullscreen rain overlay without a validated world render pass.
+   gfx_sync_host_weather(r,w);
   }
   dlclose(game);
  }
