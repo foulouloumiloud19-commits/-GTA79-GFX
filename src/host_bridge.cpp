@@ -88,6 +88,7 @@ void installRoadBlend(void* game) {
  playerDryQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN10CCullZones12PlayerNoRainEv"));
  auto e=reinterpret_cast<ElementsFn>(dlsym(game,"glDrawElements"));
  auto a=reinterpret_cast<ArraysFn>(dlsym(game,"glDrawArrays"));
+ if(!e || !a || !outsideQuery || !cameraDryQuery || !playerDryQuery) return;
  if(!replaceSlot(base+0x838288,e,&roadDrawElements,elementsOriginal)) return;
  if(!replaceSlot(base+0x838290,a,&roadDrawArrays,arraysOriginal)) return;
  bool ok=replaceSlot(base+0x82ff30,road,&roadPass,roadOriginal);
@@ -104,7 +105,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
   reported=true;
  }
  if(!host.swap) return EGL_FALSE;
- if(eglGetCurrentDisplay()!=display || eglGetCurrentSurface(EGL_DRAW)!=surface) return host.swap(display,surface);
+ if(eglGetCurrentContext()==EGL_NO_CONTEXT || eglGetCurrentDisplay()!=display || eglGetCurrentSurface(EGL_DRAW)!=surface) return host.swap(display,surface);
  void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
   installRoadBlend(game);
