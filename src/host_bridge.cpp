@@ -31,8 +31,8 @@ namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA84","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA84_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA84_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA85","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA85_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA85_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -143,6 +143,41 @@ template<class F> bool replaceSlot(uintptr_t address,F expected,F replacement,F&
   __android_log_print(ANDROID_LOG_WARN,"GTA79","GOT protection restore failed");
  runtimeLog("slot %p installed",reinterpret_cast<void*>(address)); return true;
 }
+
+// Native settings ABI verified from ARM64 instructions: index*40+16.
+void enableNativeGraphics(void* game) {
+ using Set=void(*)(int,int);
+ auto set=reinterpret_cast<Set>(dlsym(game,"_ZN14MobileSettings3SetE13MobileSettingi"));
+ auto settings=static_cast<unsigned char*>(dlsym(game,"_ZN14MobileSettings8settingsE"));
+ auto shadow=static_cast<const uint32_t*>(dlsym(game,"_Z18UseAdvancedShadowsi"));
+ auto mirror=static_cast<const uint32_t*>(dlsym(game,"_ZN8CMirrors17RenderReflectionsEv"));
+ auto loaded=static_cast<const unsigned char*>(dlsym(game,"_ZN14MobileSettings6loadedE"));
+ if(!set||!settings||!shadow||!mirror||!loaded||!*loaded) return;
+ static bool checked=false, valid=false;
+ if(!checked) {
+  checked=true; Dl_info info{};
+  const uint32_t expected[]={0xd0002648,0xf947cd08,0x52800509,0x9ba92008,0xb9001101,0xd65f03c0};
+  valid=dladdr(reinterpret_cast<void*>(set),&info) &&
+   reinterpret_cast<uintptr_t>(set)-reinterpret_cast<uintptr_t>(info.dli_fbase)==0x3572e4 &&
+   reinterpret_cast<uintptr_t>(settings)-reinterpret_cast<uintptr_t>(info.dli_fbase)==0x88e270 &&
+   reinterpret_cast<uintptr_t>(shadow)-reinterpret_cast<uintptr_t>(info.dli_fbase)==0x5c9d04 &&
+   reinterpret_cast<uintptr_t>(mirror)-reinterpret_cast<uintptr_t>(info.dli_fbase)==0x5d619c &&
+   std::memcmp(reinterpret_cast<const void*>(set),expected,sizeof(expected))==0 &&
+   shadow[2]==0xb940d908 && shadow[3]==0x7100091f &&
+   mirror[13]==0xb9412a68 && mirror[14]==0x7100091f;
+  runtimeLog("Native graphics ABI: %s",valid?"verified":"rejected");
+ }
+ if(!valid) return;
+ int sh=0,re=0; std::memcpy(&sh,settings+0xd8,4); std::memcpy(&re,settings+0x128,4);
+ if(sh<0||sh>2||re<0||re>3) return;
+ if(sh!=2||re<2) {
+  if(sh!=2) set(5,2);
+  if(re<2) set(7,2);
+  int a=0,b=0; std::memcpy(&a,settings+0xd8,4); std::memcpy(&b,settings+0x128,4);
+  runtimeLog("Native settings shadow=%d->%d reflection=%d->%d",sh,a,re,b);
+ }
+}
+
 void installRoadBlend(void* game) {
  static bool attempted=false; if(attempted) return; attempted=true;
  auto road=reinterpret_cast<RoadFn>(dlsym(game,"_ZN9CRenderer11RenderRoadsEv"));
@@ -171,7 +206,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA84 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA85 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
@@ -183,6 +218,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
  if(eglGetCurrentContext()==EGL_NO_CONTEXT || eglGetCurrentDisplay()!=display || eglGetCurrentSurface(EGL_DRAW)!=surface) return host.swap(display,surface);
  void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
+  enableNativeGraphics(game);
   installRoadBlend(game);
   static thread_local bool roadReported=false;
   if(!roadReported) {
