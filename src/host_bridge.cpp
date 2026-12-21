@@ -23,7 +23,21 @@ struct Host {
 #include <cstdio>
 #include <chrono>
 #include <string>
+#include <cstdarg>
+#include <cerrno>
+#include <atomic>
 namespace {
+void runtimeLog(const char* fmt, ...) {
+ char line[512]; va_list args; va_start(args,fmt);
+ std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
+ __android_log_print(ANDROID_LOG_INFO,"GTA83","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA83_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA83_RUNTIME_LOG.txt"};
+ for(const char* path:paths) {
+  FILE* f=std::fopen(path,"a"); if(!f) continue;
+  std::fprintf(f,"%s\n",line); std::fclose(f); return;
+ }
+}
+std::atomic<unsigned> roadCalls{0}, drawCalls{0}, shaderCalls{0}, shaderChanged{0}, uniformHits{0};
 using RoadFn=void(*)();
 using ElementsFn=void(*)(GLenum,GLsizei,GLenum,const void*);
 using ArraysFn=void(*)(GLenum,GLint,GLsizei);
@@ -34,7 +48,7 @@ thread_local float roadWet=0;
 using SourceFn=void(*)(GLuint,GLsizei,const GLchar* const*,const GLint*);
 SourceFn sourceOriginal=nullptr;
 void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
- if(!sourceOriginal) return;
+ ++shaderCalls; if(!sourceOriginal) return;
  GLint type=0; glGetShaderiv(shader,GL_SHADER_TYPE,&type);
  if(type!=GL_FRAGMENT_SHADER || count<=0 || !strings) { sourceOriginal(shader,count,strings,lengths); return; }
  std::string s;
@@ -43,12 +57,12 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
  auto pos=s.find("main"); if(pos==std::string::npos || s.find("main",pos+4)!=std::string::npos) { sourceOriginal(shader,count,strings,lengths); return; }
  s.replace(pos,4,"gtaOriginalMain");
  s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){ mediump vec2 p=gl_FragCoord.xy; mediump float n=sin(p.x*0.031)*sin(p.y*0.027); mediump float puddle=smoothstep(0.42,0.75,(n*0.5+0.5)*gtaWet); mediump float ring=pow(max(0.0,sin(length(mod(p,24.0)-12.0)*1.5-gtaTime*6.0)),8.0); gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(0.55,0.62,0.72),puddle*0.18)+vec3(ring*puddle*gtaRain*0.04); }}\n";
- const GLchar* src=s.c_str(); sourceOriginal(shader,1,&src,nullptr);
+ ++shaderChanged; const GLchar* src=s.c_str(); sourceOriginal(shader,1,&src,nullptr);
 }
 void wetUniforms() {
  GLint p=0; glGetIntegerv(GL_CURRENT_PROGRAM,&p); if(p<=0) return;
  GLint w=glGetUniformLocation(p,"gtaWet"); if(w<0) return;
- glUniform1f(w,roadWet);
+ ++uniformHits; glUniform1f(w,roadWet);
  static auto start=std::chrono::steady_clock::now();
  GLint t=glGetUniformLocation(p,"gtaTime"); if(t>=0) glUniform1f(t,std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count());
  GLint r=glGetUniformLocation(p,"gtaRain"); if(r>=0) glUniform1f(r,roadWet);
@@ -82,10 +96,10 @@ struct WetBlend {
   if(!enabled) glDisable(GL_BLEND);
  }
 };
-void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { wetUniforms(); WetBlend b; elementsOriginal(m,n,t,p); }
-void roadDrawArrays(GLenum m,GLint first,GLsizei n) { wetUniforms(); WetBlend b; arraysOriginal(m,first,n); }
+void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { ++drawCalls; wetUniforms(); WetBlend b; elementsOriginal(m,n,t,p); }
+void roadDrawArrays(GLenum m,GLint first,GLsizei n) { ++drawCalls; wetUniforms(); WetBlend b; arraysOriginal(m,first,n); }
 void roadPass() {
- float old=roadWet; roadWet=0;
+ ++roadCalls; float old=roadWet; roadWet=0;
  if(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) {
   float w=wetValue(); if(std::isfinite(w)) roadWet=w<0?0:w>1?1:w;
  }
@@ -93,46 +107,49 @@ void roadPass() {
 }
 template<class F> bool replaceSlot(uintptr_t address,F expected,F replacement,F& original) {
  auto slot=reinterpret_cast<F*>(address);
- if(*slot!=expected || !expected) return false;
+ if(!expected) { runtimeLog("slot %p: missing expected symbol",reinterpret_cast<void*>(address)); return false; }
  long page=sysconf(_SC_PAGESIZE); if(page<=0) return false;
  int prot=0; FILE* maps=std::fopen("/proc/self/maps","r"); if(!maps) return false;
  char line[512], perms[5]; unsigned long lo,hi;
  while(std::fgets(line,sizeof(line),maps)) { if(std::sscanf(line,"%lx-%lx %4s",&lo,&hi,perms)==3 && address>=lo && address+sizeof(F)<=hi) { prot=(perms[0]=='r'?PROT_READ:0)|(perms[1]=='w'?PROT_WRITE:0)|(perms[2]=='x'?PROT_EXEC:0); break; } }
- std::fclose(maps); if(!(prot&PROT_READ) || (prot&PROT_EXEC)) return false;
+ std::fclose(maps); if(!(prot&PROT_READ) || (prot&PROT_EXEC)) { runtimeLog("slot %p: invalid mapping",reinterpret_cast<void*>(address)); return false; }
+ if(*slot!=expected) { runtimeLog("slot %p: pointer mismatch",reinterpret_cast<void*>(address)); return false; }
  auto base=address & ~static_cast<uintptr_t>(page-1);
- if(mprotect(reinterpret_cast<void*>(base),page,PROT_READ|PROT_WRITE)!=0) return false;
+ if(mprotect(reinterpret_cast<void*>(base),page,PROT_READ|PROT_WRITE)!=0) { runtimeLog("slot protection failed errno=%d",errno); return false; }
  original=expected;
  __atomic_store_n(slot,replacement,__ATOMIC_RELEASE);
  if(mprotect(reinterpret_cast<void*>(base),page,prot)!=0)
   __android_log_print(ANDROID_LOG_WARN,"GTA79","GOT protection restore failed");
- return true;
+ runtimeLog("slot %p installed",reinterpret_cast<void*>(address)); return true;
 }
 void installRoadBlend(void* game) {
  static bool attempted=false; if(attempted) return; attempted=true;
  auto road=reinterpret_cast<RoadFn>(dlsym(game,"_ZN9CRenderer11RenderRoadsEv"));
- Dl_info info{}; if(!road || !dladdr(reinterpret_cast<void*>(road),&info)) return;
+ Dl_info info{}; if(!road || !dladdr(reinterpret_cast<void*>(road),&info)) { runtimeLog("road symbol unavailable"); return; }
  auto base=reinterpret_cast<uintptr_t>(info.dli_fbase);
- if(reinterpret_cast<uintptr_t>(road)-base!=0x497654) return;
+ if(reinterpret_cast<uintptr_t>(road)-base!=0x497654) { runtimeLog("road offset mismatch"); return; }
  outsideQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN5CGame25CanSeeOutSideFromCurrAreaEv"));
  cameraDryQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN10CCullZones9CamNoRainEv"));
  playerDryQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN10CCullZones12PlayerNoRainEv"));
  auto e=reinterpret_cast<ElementsFn>(dlsym(game,"glDrawElements"));
  auto a=reinterpret_cast<ArraysFn>(dlsym(game,"glDrawArrays"));
- if(!e || !a || !outsideQuery || !cameraDryQuery || !playerDryQuery) return;
+ if(!e || !a || !outsideQuery || !cameraDryQuery || !playerDryQuery) { runtimeLog("draw or area interface missing"); return; }
  if(!replaceSlot(base+0x838288,e,&roadDrawElements,elementsOriginal)) return;
  if(!replaceSlot(base+0x838290,a,&roadDrawArrays,arraysOriginal)) return;
  bool ok=replaceSlot(base+0x82ff30,road,&roadPass,roadOriginal);
  if(ok) {
   auto source=reinterpret_cast<SourceFn>(dlsym(game,"glShaderSource"));
   bool shaderHook=replaceSlot(base+0x838340,source,&wetSource,sourceOriginal);
-  __android_log_print(ANDROID_LOG_INFO,"GTA79","Wet shader source hook: %s",shaderHook?"installed":"rejected");
+  runtimeLog("Wet shader source hook: %s",shaderHook?"installed":"rejected");
  }
- __android_log_print(ANDROID_LOG_INFO,"GTA79","Native road wet blend: %s",ok?"installed":"rejected");
+ runtimeLog("Native road wet blend: %s",ok?"installed":"rejected");
 }
 }
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
+ static const bool started=[](){ runtimeLog("GTA83 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
   const char* shader=gfx_wet_fragment_shader();
@@ -187,6 +204,9 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     const bool outdoor = outside && outside();
     const bool rainAllowed = outdoor && cameraDry && playerDry && !cameraDry() && !playerDry();
     gfx_sync_host_weather(rainAllowed ? r : 0.0f, outdoor ? w : 0.0f);
+    static thread_local auto next=std::chrono::steady_clock::now();
+    auto now=std::chrono::steady_clock::now();
+    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load()); }
    }
   }
   dlclose(game);
