@@ -33,8 +33,8 @@ namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA88","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA88_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA88_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA89","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA89_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA89_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -98,9 +98,9 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
  if(!uv.empty()) ++uvShaders;
  s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
  if(!uv.empty()) {
-  s+="mediump vec2 p="+uv+"*4.0; mediump float n=0.5+0.25*sin(p.x*6.283+sin(p.y*3.1))+0.25*sin(p.y*5.7+sin(p.x*2.3)); mediump float puddle=smoothstep(0.48,0.68,n)*smoothstep(0.25,0.85,gtaWet); mediump vec2 q=fract(p*3.0)-0.5; mediump float age=fract(gtaTime*1.2+fract(sin(dot(floor(p*3.0),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.015,0.055,abs(length(q)-age*0.55)))*(1.0-age); gl_FragColor.rgb*=1.0-0.32*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.55+vec3(0.22,0.26,0.30),puddle*0.75); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.004*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.45); } gl_FragColor.rgb+=vec3(0.20,0.23,0.26)*ring*puddle*gtaRain;";
+  s+="highp vec2 p="+uv+"*0.85; highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.25+0.5*seed,0.25+0.5*fract(seed*17.37)); highp vec2 d=(f-center)*vec2(1.0,1.45); highp float edge=length(d)+0.025*sin(f.x*31.0+f.y*19.0); mediump float puddle=(1.0-smoothstep(0.12,0.22,edge))*step(0.70,seed)*smoothstep(0.32,0.85,gtaWet); highp vec2 q=fract(p*8.0)-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*8.0),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.10*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.82+vec3(0.025,0.032,0.038),puddle*0.65); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.001*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.12); } gl_FragColor.rgb+=vec3(0.035,0.040,0.045)*ring*puddle*gtaRain;";
  } else {
-  s+="gl_FragColor.rgb*=1.0-0.30*gtaWet;";
+  s+="gl_FragColor.rgb*=1.0-0.08*gtaWet;";
  }
  s+="}}\n";
  ++shaderChanged; const GLchar* src=s.c_str(); sourceOriginal(shader,1,&src,nullptr);
@@ -129,7 +129,7 @@ struct WetBlend {
   glGetIntegerv(GL_BLEND_SRC_ALPHA,&srcA); glGetIntegerv(GL_BLEND_DST_ALPHA,&dstA);
   glGetIntegerv(GL_BLEND_EQUATION_RGB,&eq); glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&eqA);
   glGetFloatv(GL_BLEND_COLOR,color);
-  float k=1.0f-0.28f*roadWet;
+  float k=1.0f-0.05f*roadWet;
   glEnable(GL_BLEND); glBlendColor(k,k,k,1);
   glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
   glBlendFuncSeparate(GL_CONSTANT_COLOR,GL_ZERO,GL_ONE,GL_ZERO);
@@ -150,6 +150,11 @@ void roadPass() {
   float w=nativeWet?*nativeWet:wetValue(); if(std::isfinite(w)) roadWet=w<0?0:w>1?1:w;
   float r=nativeRain?*nativeRain:0; if(std::isfinite(r)) roadRain=r<0?0:r>1?1:r;
  }
+ static thread_local float accumulated=0; static thread_local auto last=std::chrono::steady_clock::now();
+ auto now=std::chrono::steady_clock::now(); float dt=std::fmin(0.25f,std::chrono::duration<float>(now-last).count()); last=now;
+ float target=roadWet; float rate=target>accumulated?0.055f:0.035f;
+ accumulated+=std::fmax(-rate*dt,std::fmin(rate*dt,target-accumulated));
+ roadWet=target>0.0f?std::fmin(target,accumulated):0.0f;
  void* q=queueGlobal?*queueGlobal:nullptr;
  uintptr_t begin=q==hookedQueue?queueCursor(q,0x448):0;
  unsigned generation=queueFlushes.load();
@@ -259,7 +264,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA88 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA89 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
@@ -321,7 +326,8 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u queuedRanges=%u queuedDraws=%u wetUniformDraws=%u sceneCaptures=%u sceneBindings=%u queueFlushes=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load(),queuedRanges.load(),queuedDraws.load(),wetUniformDraws.load(),sceneCaptures.load(),sceneBindings.load(),queueFlushes.load()); }
    }
   }
-  if(gfx_current_wetness()>0.02f) captureScene(surface); else sceneReady=false;
+  static thread_local auto nextCapture=std::chrono::steady_clock::now();
+  if(gfx_current_wetness()>0.02f){auto now=std::chrono::steady_clock::now();if(now>=nextCapture){nextCapture=now+std::chrono::milliseconds(100);captureScene(surface);}} else sceneReady=false;
   dlclose(game);
  }
  return host.swap(display,surface);
