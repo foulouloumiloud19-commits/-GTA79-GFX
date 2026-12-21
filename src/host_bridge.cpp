@@ -1,6 +1,7 @@
 #include <EGL/egl.h>
 #include <dlfcn.h>
 #include <cstring>
+#include <cmath>
 #include <android/log.h>
 extern "C" const char* gfx_wet_fragment_shader();
 extern "C" float gfx_current_wetness();
@@ -30,6 +31,13 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    void* roads=dlsym(game,"_ZN9CRenderer11RenderRoadsEv");
    void* shaderBuilder=dlsym(game,"_ZN8RQShader11BuildSourceEjPPKcS2_");
    __android_log_print(ANDROID_LOG_INFO,"GTA80","Road renderer symbol: %s; shader builder symbol: %s",roads?"resolved":"missing",shaderBuilder?"resolved":"missing");
+   const char* required[] = {"_Z17BuildVertexSourcej","_Z16BuildPixelSourcej","_Z22emu_CustomShaderCreatePKcS0_","_Z19emu_CustomShaderSetPv","_Z19emu_GetCustomShaderv","_Z23emu_CustomShaderUniformPvjiPf","_ZN10CCullZones9CamNoRainEv","_ZN10CCullZones12PlayerNoRainEv","_ZN5CGame25CanSeeOutSideFromCurrAreaEv","_Z18UseAdvancedShadowsi","_ZN11CWaterLevel11RenderWaterEv","gGameState"};
+   unsigned resolved=0;
+   for(const char* name:required) {
+    if(dlsym(game,name)) ++resolved;
+    else __android_log_print(ANDROID_LOG_WARN,"GTA80","Missing host interface: %s",name);
+   }
+   __android_log_print(ANDROID_LOG_INFO,"GTA80","Host graphics ABI: %u/%u interfaces resolved",resolved,static_cast<unsigned>(sizeof(required)/sizeof(required[0])));
    roadReported=true;
   }
   const void* rain=dlsym(game,"_ZN8CWeather4RainE");
@@ -40,7 +48,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    std::memcpy(&w,wet,sizeof(w));
    // Synchronize weather only. Swap is also called for menus and interiors.
    // Never draw a fullscreen rain overlay without a validated world render pass.
-   gfx_sync_host_weather(r,w);
+   if(std::isfinite(r) && std::isfinite(w)) gfx_sync_host_weather(r,w);
   }
   dlclose(game);
  }
