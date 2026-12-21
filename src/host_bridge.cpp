@@ -26,12 +26,13 @@ struct Host {
 #include <cstdarg>
 #include <cerrno>
 #include <atomic>
+#include <regex>
 namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA83","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA83_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA83_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA84","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA84_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA84_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -44,7 +45,11 @@ using ArraysFn=void(*)(GLenum,GLint,GLsizei);
 RoadFn roadOriginal=nullptr;
 ElementsFn elementsOriginal=nullptr;
 ArraysFn arraysOriginal=nullptr;
-thread_local float roadWet=0;
+thread_local float roadWet=0, roadRain=0;
+thread_local bool inRoad=false;
+const float* nativeWet=nullptr;
+const float* nativeRain=nullptr;
+std::atomic<unsigned> wetDraws{0}, uvShaders{0};
 using SourceFn=void(*)(GLuint,GLsizei,const GLchar* const*,const GLint*);
 SourceFn sourceOriginal=nullptr;
 void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
@@ -56,7 +61,22 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
  if(s.find("gl_FragColor")==std::string::npos || s.find("#version 300")!=std::string::npos || s.find("gl_FragData")!=std::string::npos) { sourceOriginal(shader,count,strings,lengths); return; }
  auto pos=s.find("main"); if(pos==std::string::npos || s.find("main",pos+4)!=std::string::npos) { sourceOriginal(shader,count,strings,lengths); return; }
  s.replace(pos,4,"gtaOriginalMain");
- s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){ mediump vec2 p=gl_FragCoord.xy; mediump float n=sin(p.x*0.031)*sin(p.y*0.027); mediump float puddle=smoothstep(0.42,0.75,(n*0.5+0.5)*gtaWet); mediump float ring=pow(max(0.0,sin(length(mod(p,24.0)-12.0)*1.5-gtaTime*6.0)),8.0); gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(0.55,0.62,0.72),puddle*0.18)+vec3(ring*puddle*gtaRain*0.04); }}\n";
+ // Prefer a declared texture-coordinate varying; never assume a world position ABI.
+ std::regex uvPattern(R"(varying\s+(?:(?:lowp|mediump|highp)\s+)?vec2\s+([A-Za-z_][A-Za-z_0-9]*)\s*;)");
+ std::string uv;
+ for(std::sregex_iterator it(s.begin(),s.end(),uvPattern),last;it!=last;++it) {
+  std::string name=(*it)[1].str(), lower=name;
+  for(char& c:lower) if(c>='A'&&c<='Z') c+=32;
+  if(lower.find("tex")!=std::string::npos || lower.find("uv")!=std::string::npos) { uv=name; break; }
+ }
+ if(!uv.empty()) ++uvShaders;
+ s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
+ if(!uv.empty()) {
+  s+="mediump vec2 p="+uv+"*4.0; mediump float n=0.5+0.25*sin(p.x*6.283+sin(p.y*3.1))+0.25*sin(p.y*5.7+sin(p.x*2.3)); mediump float puddle=smoothstep(0.48,0.68,n)*smoothstep(0.25,0.85,gtaWet); mediump vec2 q=fract(p*3.0)-0.5; mediump float age=fract(gtaTime*1.2+fract(sin(dot(floor(p*3.0),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.015,0.055,abs(length(q)-age*0.55)))*(1.0-age); gl_FragColor.rgb*=1.0-0.32*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.55+vec3(0.22,0.26,0.30),puddle*0.75); gl_FragColor.rgb+=vec3(0.20,0.23,0.26)*ring*puddle*gtaRain;";
+ } else {
+  s+="gl_FragColor.rgb*=1.0-0.30*gtaWet;";
+ }
+ s+="}}\n";
  ++shaderChanged; const GLchar* src=s.c_str(); sourceOriginal(shader,1,&src,nullptr);
 }
 void wetUniforms() {
@@ -65,7 +85,7 @@ void wetUniforms() {
  ++uniformHits; glUniform1f(w,roadWet);
  static auto start=std::chrono::steady_clock::now();
  GLint t=glGetUniformLocation(p,"gtaTime"); if(t>=0) glUniform1f(t,std::chrono::duration<float>(std::chrono::steady_clock::now()-start).count());
- GLint r=glGetUniformLocation(p,"gtaRain"); if(r>=0) glUniform1f(r,roadWet);
+ GLint r=glGetUniformLocation(p,"gtaRain"); if(r>=0) glUniform1f(r,roadRain);
 }
 
 float (*wetValue)()=gfx_current_wetness;
@@ -96,14 +116,15 @@ struct WetBlend {
   if(!enabled) glDisable(GL_BLEND);
  }
 };
-void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { ++drawCalls; wetUniforms(); WetBlend b; elementsOriginal(m,n,t,p); }
+void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { ++drawCalls; if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); WetBlend b; elementsOriginal(m,n,t,p); }
 void roadDrawArrays(GLenum m,GLint first,GLsizei n) { ++drawCalls; wetUniforms(); WetBlend b; arraysOriginal(m,first,n); }
 void roadPass() {
- ++roadCalls; float old=roadWet; roadWet=0;
+ ++roadCalls; float old=roadWet, oldRain=roadRain; bool oldScope=inRoad; inRoad=true; roadWet=0; roadRain=0;
  if(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) {
-  float w=wetValue(); if(std::isfinite(w)) roadWet=w<0?0:w>1?1:w;
+  float w=nativeWet?*nativeWet:wetValue(); if(std::isfinite(w)) roadWet=w<0?0:w>1?1:w;
+  float r=nativeRain?*nativeRain:0; if(std::isfinite(r)) roadRain=r<0?0:r>1?1:r;
  }
- roadOriginal(); roadWet=old;
+ roadOriginal(); roadWet=old; roadRain=oldRain; inRoad=oldScope;
 }
 template<class F> bool replaceSlot(uintptr_t address,F expected,F replacement,F& original) {
  auto slot=reinterpret_cast<F*>(address);
@@ -128,6 +149,8 @@ void installRoadBlend(void* game) {
  Dl_info info{}; if(!road || !dladdr(reinterpret_cast<void*>(road),&info)) { runtimeLog("road symbol unavailable"); return; }
  auto base=reinterpret_cast<uintptr_t>(info.dli_fbase);
  if(reinterpret_cast<uintptr_t>(road)-base!=0x497654) { runtimeLog("road offset mismatch"); return; }
+ nativeWet=static_cast<const float*>(dlsym(game,"_ZN8CWeather8WetRoadsE"));
+ nativeRain=static_cast<const float*>(dlsym(game,"_ZN8CWeather4RainE"));
  outsideQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN5CGame25CanSeeOutSideFromCurrAreaEv"));
  cameraDryQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN10CCullZones9CamNoRainEv"));
  playerDryQuery=reinterpret_cast<AreaQuery>(dlsym(game,"_ZN10CCullZones12PlayerNoRainEv"));
@@ -148,7 +171,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA83 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA84 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
@@ -206,7 +229,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     gfx_sync_host_weather(rainAllowed ? r : 0.0f, outdoor ? w : 0.0f);
     static thread_local auto next=std::chrono::steady_clock::now();
     auto now=std::chrono::steady_clock::now();
-    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load()); }
+    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load()); }
    }
   }
   dlclose(game);
