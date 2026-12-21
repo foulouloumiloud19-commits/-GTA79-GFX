@@ -33,8 +33,8 @@ namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA87","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA87_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA87_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA88","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA88_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA88_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -54,9 +54,9 @@ using QueueCommand=void(*)(char**); using QueueFlush=void(*)(void*);
 QueueCommand indexedCommand=nullptr, arraysCommand=nullptr; QueueFlush flushOriginal=nullptr;
 void** queueGlobal=nullptr; void* hookedQueue=nullptr;
 struct RoadRange { uintptr_t lo,hi; float wet,rain; }; std::mutex rangeMutex; std::vector<RoadRange> ranges;
-uintptr_t queueCursor(void* q,size_t offset){uintptr_t v=0;if(q)std::memcpy(&v,static_cast<char*>(q)+offset,sizeof(v));return v;}
+uintptr_t queueCursor(void* q,size_t offset){uintptr_t v=0;if(q)std::memcpy(&v,static_cast<char*>(q)+offset,sizeof(v));return v & UINT64_C(0x00ffffffffffffff);}
 void queueFlush(void* q){flushOriginal(q);if(q==hookedQueue){std::lock_guard<std::mutex> lock(rangeMutex);ranges.clear();++queueFlushes;}}
-void runRoadCommand(char** p,QueueCommand original){float ow=roadWet,orr=roadRain;bool os=inRoad; if(!os && p && *p){uintptr_t address=reinterpret_cast<uintptr_t>(*p);std::lock_guard<std::mutex> lock(rangeMutex);for(auto it=ranges.begin();it!=ranges.end();){if(address>=it->hi){it=ranges.erase(it);continue;}if(address>=it->lo && address<it->hi){roadWet=it->wet;roadRain=it->rain;inRoad=true;++queuedDraws;break;}++it;}} original(p);roadWet=ow;roadRain=orr;inRoad=os;}
+void runRoadCommand(char** p,QueueCommand original){float ow=roadWet,orr=roadRain;bool os=inRoad; if(!os && p && *p){uintptr_t address=reinterpret_cast<uintptr_t>(*p) & UINT64_C(0x00ffffffffffffff);std::lock_guard<std::mutex> lock(rangeMutex);for(auto it=ranges.begin();it!=ranges.end();){if(address>=it->hi){it=ranges.erase(it);continue;}if(address>=it->lo && address<it->hi){roadWet=it->wet;roadRain=it->rain;inRoad=true;++queuedDraws;break;}++it;}} original(p);roadWet=ow;roadRain=orr;inRoad=os;}
 void indexedQueued(char** p){runRoadCommand(p,indexedCommand);}
 void arraysQueued(char** p){runRoadCommand(p,arraysCommand);}
 thread_local GLuint sceneTex=0;
@@ -164,15 +164,16 @@ void roadPass() {
  roadWet=old; roadRain=oldRain; inRoad=oldScope;
 }
 template<class F> bool replaceSlot(uintptr_t address,F expected,F replacement,F& original) {
+ const uintptr_t mappedAddress=address & UINT64_C(0x00ffffffffffffff);
  auto slot=reinterpret_cast<F*>(address);
  if(!expected) { runtimeLog("slot %p: missing expected symbol",reinterpret_cast<void*>(address)); return false; }
  long page=sysconf(_SC_PAGESIZE); if(page<=0) return false;
  int prot=0; FILE* maps=std::fopen("/proc/self/maps","r"); if(!maps) return false;
  char line[512], perms[5]; unsigned long lo,hi;
- while(std::fgets(line,sizeof(line),maps)) { if(std::sscanf(line,"%lx-%lx %4s",&lo,&hi,perms)==3 && address>=lo && address+sizeof(F)<=hi) { prot=(perms[0]=='r'?PROT_READ:0)|(perms[1]=='w'?PROT_WRITE:0)|(perms[2]=='x'?PROT_EXEC:0); break; } }
+ while(std::fgets(line,sizeof(line),maps)) { if(std::sscanf(line,"%lx-%lx %4s",&lo,&hi,perms)==3 && mappedAddress>=lo && mappedAddress<=hi && sizeof(F)<=hi-mappedAddress) { prot=(perms[0]=='r'?PROT_READ:0)|(perms[1]=='w'?PROT_WRITE:0)|(perms[2]=='x'?PROT_EXEC:0); break; } }
  std::fclose(maps); if(!(prot&PROT_READ) || (prot&PROT_EXEC)) { runtimeLog("slot %p: invalid mapping",reinterpret_cast<void*>(address)); return false; }
  if(*slot!=expected) { runtimeLog("slot %p: pointer mismatch",reinterpret_cast<void*>(address)); return false; }
- auto base=address & ~static_cast<uintptr_t>(page-1);
+ auto base=mappedAddress & ~static_cast<uintptr_t>(page-1);
  if(mprotect(reinterpret_cast<void*>(base),page,PROT_READ|PROT_WRITE)!=0) { runtimeLog("slot protection failed errno=%d",errno); return false; }
  original=expected;
  __atomic_store_n(slot,replacement,__ATOMIC_RELEASE);
@@ -223,11 +224,11 @@ void installQueueBridge(void* game,uintptr_t base){
  if(!queueGlobal||!idx||!arr||!flush||!*queueGlobal)return;
  if(reinterpret_cast<uintptr_t>(idx)-base!=0x780e0c||reinterpret_cast<uintptr_t>(arr)-base!=0x7810a4||reinterpret_cast<uintptr_t>(flush)-base!=0x77da14||reinterpret_cast<uintptr_t>(queueGlobal)-base!=0xcfa5a0)return;
  auto q=reinterpret_cast<uintptr_t>(*queueGlobal);
- if(!replaceSlot(base+0x82a8c0,flush,&queueFlush,flushOriginal))return;
+ runtimeLog("RenderQueue tagged=%p mapped=%p",reinterpret_cast<void*>(q),reinterpret_cast<void*>(q & UINT64_C(0x00ffffffffffffff)));
  bool a=replaceSlot(q+0x70,idx,&indexedQueued,indexedCommand);
  bool b=replaceSlot(q+0x78,arr,&arraysQueued,arraysCommand);
- if(a&&b)hookedQueue=*queueGlobal;
- runtimeLog("RenderQueue road bridge: %s",a&&b?"installed":"rejected");
+ if(a&&b && replaceSlot(base+0x82a8c0,flush,&queueFlush,flushOriginal))hookedQueue=*queueGlobal;
+ runtimeLog("RenderQueue road bridge: %s",hookedQueue?"installed":"rejected");
 }
 void installRoadBlend(void* game) {
  static bool attempted=false; if(attempted) return; attempted=true;
@@ -258,7 +259,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA87 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA88 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
