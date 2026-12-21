@@ -33,7 +33,7 @@ ArraysFn arraysOriginal=nullptr;
 thread_local float roadWet=0;
 using SourceFn=void(*)(GLuint,GLsizei,const GLchar* const*,const GLint*);
 SourceFn sourceOriginal=nullptr;
-[[maybe_unused]] void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
+void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
  if(!sourceOriginal) return;
  GLint type=0; glGetShaderiv(shader,GL_SHADER_TYPE,&type);
  if(type!=GL_FRAGMENT_SHADER || count<=0 || !strings) { sourceOriginal(shader,count,strings,lengths); return; }
@@ -122,6 +122,11 @@ void installRoadBlend(void* game) {
  if(!replaceSlot(base+0x838288,e,&roadDrawElements,elementsOriginal)) return;
  if(!replaceSlot(base+0x838290,a,&roadDrawArrays,arraysOriginal)) return;
  bool ok=replaceSlot(base+0x82ff30,road,&roadPass,roadOriginal);
+ if(ok) {
+  auto source=reinterpret_cast<SourceFn>(dlsym(game,"glShaderSource"));
+  bool shaderHook=replaceSlot(base+0x838340,source,&wetSource,sourceOriginal);
+  __android_log_print(ANDROID_LOG_INFO,"GTA79","Wet shader source hook: %s",shaderHook?"installed":"rejected");
+ }
  __android_log_print(ANDROID_LOG_INFO,"GTA79","Native road wet blend: %s",ok?"installed":"rejected");
 }
 }
