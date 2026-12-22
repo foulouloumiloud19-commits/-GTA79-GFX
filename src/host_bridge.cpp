@@ -29,6 +29,7 @@ struct Host {
 #include <regex>
 #include <mutex>
 #include <vector>
+#include <algorithm>
 namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
@@ -75,12 +76,22 @@ void observeFramebuffer(){
  for(auto &o:observedFbos)if(o.id==id && o.viewport[2]==v[2] && o.viewport[3]==v[3] && o.read==read){++o.draws;o.road+=inRoad;o.last=seq;return;}
  if(observedFbos.size()<64){FboObservation o;o.id=id;std::memcpy(o.viewport,v,sizeof(v));o.draws=1;o.road=inRoad;o.read=read;o.program=program;o.samples=samples;o.first=o.last=seq;observedFbos.push_back(o);}
 }
+void reportProgram(GLint p){
+ if(p<=0||!glIsProgram(p))return;
+ static thread_local std::vector<GLint> seen; if(std::find(seen.begin(),seen.end(),p)!=seen.end()||seen.size()>=128)return;seen.push_back(p);
+ GLint linked=0,uniforms=0,attrs=0;glGetProgramiv(p,GL_LINK_STATUS,&linked);if(!linked)return;
+ glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&uniforms);glGetProgramiv(p,GL_ACTIVE_ATTRIBUTES,&attrs);
+ runtimeLog("PROGRAM %d uniforms=%d attributes=%d",p,uniforms,attrs);
+ for(GLint i=0;i<uniforms&&i<128;++i){GLchar name[256]={};GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);runtimeLog("UNIFORM program=%d name=%s type=0x%x size=%d location=%d",p,name,type,size,glGetUniformLocation(p,name));}
+ for(GLint i=0;i<attrs&&i<64;++i){GLchar name[256]={};GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveAttrib(p,i,sizeof(name),&len,&size,&type,name);runtimeLog("ATTRIBUTE program=%d name=%s type=0x%x size=%d location=%d",p,name,type,size,glGetAttribLocation(p,name));}
+}
 void reportFramebuffers(){
  static thread_local auto next=std::chrono::steady_clock::now();
  auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::seconds(10);
  GLint previous=0,draw=0;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previous);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
  runtimeLog("FBO report swap draw=%d read=%d context=%p",draw,previous,eglGetCurrentContext());
  for(const auto &o:observedFbos){
+ reportProgram(o.program);
  GLint kind=0,name=0,depth=0,depthName=0,stencil=0,level=0,rbW=0,rbH=0,rbFormat=0,rbSamples=0;GLenum status=0;
  if(o.id==0){glBindFramebuffer(GL_READ_FRAMEBUFFER,0);status=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);}
  else if(glIsFramebuffer(o.id)){
@@ -122,9 +133,14 @@ const float* nativeRain=nullptr;
 std::atomic<unsigned> wetDraws{0}, uvShaders{0};
 using SourceFn=void(*)(GLuint,GLsizei,const GLchar* const*,const GLint*);
 SourceFn sourceOriginal=nullptr;
+void dumpShader(GLuint shader,GLint type,GLsizei count,const GLchar* const* strings,const GLint* lengths){
+ static std::atomic<unsigned> dumped{0};if(count<=0||!strings||dumped.fetch_add(1)>=256)return;
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA92_SHADERS.txt","/data/user/0/com.chahal.gtaww/files/GTA92_SHADERS.txt"};
+ for(auto path:paths){FILE* f=std::fopen(path,"a");if(!f)continue;std::fprintf(f,"\n=== shader %u type 0x%x context %p ===\n",shader,type,eglGetCurrentContext());size_t budget=65536;for(GLsizei j=0;j<count&&budget;++j){if(!strings[j])continue;size_t n=lengths&&lengths[j]>=0?static_cast<size_t>(lengths[j]):std::strlen(strings[j]);if(n>budget)n=budget;std::fwrite(strings[j],1,n,f);budget-=n;}std::fprintf(f,"\n=== end ===\n");std::fclose(f);break;}
+}
 void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
  ++shaderCalls; if(!sourceOriginal) return;
- GLint type=0; glGetShaderiv(shader,GL_SHADER_TYPE,&type);
+ GLint type=0; glGetShaderiv(shader,GL_SHADER_TYPE,&type); dumpShader(shader,type,count,strings,lengths);
  if(type==GL_VERTEX_SHADER && count>0 && strings){static std::atomic<unsigned> vertexReports{0};if(vertexReports.fetch_add(1)<64){std::string v;for(GLsizei i=0;i<count;++i)if(strings[i]){if(lengths&&lengths[i]>=0)v.append(strings[i],lengths[i]);else v+=strings[i];}runtimeLog("vertex shader=%u WorldPos=%d WorldNormal=%d ObjMatrix=%d ViewMatrix=%d",shader,v.find("WorldPos")!=std::string::npos,v.find("WorldNormal")!=std::string::npos,v.find("ObjMatrix")!=std::string::npos,v.find("ViewMatrix")!=std::string::npos);}}
  if(type!=GL_FRAGMENT_SHADER || count<=0 || !strings) { sourceOriginal(shader,count,strings,lengths); return; }
  std::string s;
@@ -331,6 +347,8 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    __android_log_print(ANDROID_LOG_INFO,"GTA80","Road renderer symbol: %s; shader builder symbol: %s",roads?"resolved":"missing",shaderBuilder?"resolved":"missing");
    const char* required[] = {"_Z17BuildVertexSourcej","_Z16BuildPixelSourcej","_Z22emu_CustomShaderCreatePKcS0_","_Z19emu_CustomShaderSetPv","_Z19emu_GetCustomShaderv","_Z23emu_CustomShaderUniformPvjiPf","_ZN10CCullZones9CamNoRainEv","_ZN10CCullZones12PlayerNoRainEv","_ZN5CGame25CanSeeOutSideFromCurrAreaEv","_Z18UseAdvancedShadowsi","_ZN11CWaterLevel11RenderWaterEv","gGameState","_Z22emu_CustomShaderDeletePv","_ZN11CWaterLevel14PreRenderWaterEv","_ZN8CMirrors17RenderReflectionsEv","_ZN8CCoronas17RenderReflectionsEv","_ZN8CWeather17RenderRainStreaksEv","_ZN8CWeather8WetRoadsE","_ZN8CCoronas19RenderSunReflectionEv","_Z23emu_BindAltRenderTargetv","_Z24emu_FlushAltRenderTargetv","_Z26emu_BindShadowRenderTargetv","_Z23emu_ResolveShadowTargetf","_Z13emu_SetEnvMapPvfi","_ZN9CRenderer23ConstructReflectionListEv"};
    unsigned resolved=0;
+   const char* extra[]={"_ZN6CWorld19FindGroundZForCoordEff","_ZN8CShadows19RenderStaticShadowsEv","_ZN8CShadows19RenderStoredShadowsEv","_Z17BuildVertexSourcej","_Z16BuildPixelSourcej","glBindFramebuffer","glBlitFramebuffer","glFramebufferTexture2D"};
+   for(auto name:extra){void* ptr=dlsym(game,name);Dl_info di{};if(ptr&&dladdr(ptr,&di))runtimeLog("ABI %s offset=0x%llx",name,(unsigned long long)(reinterpret_cast<uintptr_t>(ptr)-reinterpret_cast<uintptr_t>(di.dli_fbase)));else runtimeLog("ABI %s unresolved",name);}
    for(const char* name:required) {
     if(dlsym(game,name)) ++resolved;
     else __android_log_print(ANDROID_LOG_WARN,"GTA80","Missing host interface: %s",name);
