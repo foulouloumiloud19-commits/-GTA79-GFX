@@ -33,8 +33,8 @@ namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA91","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA91_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA91_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA92","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA92_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA92_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -66,11 +66,20 @@ thread_local bool sceneReady=false;
 void captureScene(EGLSurface surface) {
  EGLContext ctx=eglGetCurrentContext(); if(ctx!=sceneContext){sceneContext=ctx;sceneTex=0;sceneReady=false;sceneW=sceneH=0;}
  EGLint w=0,h=0; auto d=eglGetCurrentDisplay(); if(!eglQuerySurface(d,surface,EGL_WIDTH,&w)||!eglQuerySurface(d,surface,EGL_HEIGHT,&h)||w<=0||h<=0) return;
- GLint fb=0,tex=0; glGetIntegerv(GL_FRAMEBUFFER_BINDING,&fb); if(fb!=0){sceneReady=false;return;}
- glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex); if(!sceneTex) glGenTextures(1,&sceneTex); if(!sceneTex)return;
+ GLint readFb=0,drawFb=0,tex=0,viewport[4]={}; glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&readFb); glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&drawFb); glGetIntegerv(GL_VIEWPORT,viewport);
+ static thread_local unsigned attempts=0; ++attempts;
+ if(drawFb!=0){if(attempts%120==1)runtimeLog("capture deferred: drawFBO=%d readFBO=%d viewport=%dx%d",drawFb,readFb,viewport[2],viewport[3]);return;}
+ if(readFb!=0)glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
+ if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){if(readFb!=0)glBindFramebuffer(GL_READ_FRAMEBUFFER,readFb);return;}
+ glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex); if(!sceneTex) glGenTextures(1,&sceneTex);
+ if(sceneTex){
  glBindTexture(GL_TEXTURE_2D,sceneTex); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
- if(w!=sceneW||h!=sceneH){glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,0,0,w,h,0);sceneW=w;sceneH=h;}else glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,w,h);
+ if(w!=sceneW||h!=sceneH)glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,0,0,w,h,0);else glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,w,h);
+ // GLES3 has no glGetTexLevelParameteriv; dimensions are tracked after copy.
+ sceneW=w;sceneH=h;
  glBindTexture(GL_TEXTURE_2D,tex); sceneReady=true;++sceneCaptures;
+ }
+ if(readFb!=0)glBindFramebuffer(GL_READ_FRAMEBUFFER,readFb);
 }
 struct SceneBinding { GLint active=0,old=0; bool bound=false; SceneBinding(){if(!inRoad||roadWet<=0.02f||!sceneReady||eglGetCurrentContext()!=sceneContext)return; GLint p=0,units=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);if(!p)return; GLint loc=glGetUniformLocation(p,"gtaScene");if(loc<0)return; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);if(units<8)return; GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count); for(GLint i=0;i<count;++i){GLchar name[256];GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);if(type==GL_SAMPLER_2D||type==GL_SAMPLER_CUBE){if(std::strcmp(name,"gtaScene")==0)continue; if(size!=1)return;GLint l=glGetUniformLocation(p,name),v=0;if(l>=0){glGetUniformiv(p,l,&v);if(v==7)return;}}else if(type==GL_SAMPLER_3D||type==GL_SAMPLER_2D_ARRAY||type==GL_SAMPLER_2D_SHADOW)return;} glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,sceneTex);glUniform1i(loc,7); GLint z=glGetUniformLocation(p,"gtaSceneSize");if(z>=0)glUniform2f(z,sceneW,sceneH); GLint a=glGetUniformLocation(p,"gtaSceneOn");if(a>=0)glUniform1f(a,1);bound=true;++sceneBindings;} ~SceneBinding(){if(!bound)return;glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(active);} };
 const float* nativeWet=nullptr;
@@ -264,7 +273,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA91 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA92 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
