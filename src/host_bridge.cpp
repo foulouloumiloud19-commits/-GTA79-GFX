@@ -159,9 +159,9 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
  }
  if(!uv.empty()) ++uvShaders;
  static std::atomic<unsigned> sourceReports{0}; if(sourceReports.fetch_add(1)<64){runtimeLog("shader id=%u UV=%s WorldPos=%d WorldNormal=%d ObjMatrix=%d ViewMatrix=%d",shader,uv.c_str(),s.find("WorldPos")!=std::string::npos,s.find("WorldNormal")!=std::string::npos,s.find("ObjMatrix")!=std::string::npos,s.find("ViewMatrix")!=std::string::npos);}
- s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nuniform highp mat4 gtaInvVP;\nuniform highp vec4 gtaViewport;\nuniform mediump float gtaWorldOn;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
+ s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nuniform highp mat4 gtaInvVP;\nuniform highp vec4 gtaBasin;\nuniform highp vec4 gtaViewport;\nuniform mediump float gtaWorldOn;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
  if(!uv.empty()) {
-  s+="highp vec2 p="+uv+"*vec2(0.48,0.22); if(gtaWorldOn>0.5){highp vec2 ndc=(gl_FragCoord.xy-gtaViewport.xy)/gtaViewport.zw*2.0-1.0; highp vec4 wp=gtaInvVP*vec4(ndc,gl_FragCoord.z*2.0-1.0,1.0); if(abs(wp.w)>0.00001)p=wp.xy/wp.w/vec2(18.0,12.0);} highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.30+0.40*seed,0.40+0.20*fract(seed*17.37)); highp vec2 d=(f-center)/vec2(0.34,0.19); highp float edge=length(d)+0.10*sin(f.x*23.0+f.y*17.0)+0.06*sin(f.y*41.0); mediump float puddle=(1.0-smoothstep(0.75,1.0,edge))*step(0.64,seed)*smoothstep(0.15,0.75,gtaWet); highp vec2 q=fract(p*vec2(5.0,10.0))-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*vec2(5.0,10.0)),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.12*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.58+vec3(0.12,0.15,0.18),puddle*0.75); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.001*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.30); } gl_FragColor.rgb+=vec3(0.06,0.07,0.08)*ring*puddle*gtaRain;";
+  s+="highp vec3 world=vec3(0.0); highp vec2 p="+uv+"*vec2(0.48,0.22); if(gtaWorldOn>0.5){highp vec2 ndc=(gl_FragCoord.xy-gtaViewport.xy)/gtaViewport.zw*2.0-1.0; highp vec4 wp=gtaInvVP*vec4(ndc,gl_FragCoord.z*2.0-1.0,1.0); if(abs(wp.w)>0.00001){world=wp.xyz/wp.w;p=world.xy/vec2(18.0,12.0);}} highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.30+0.40*seed,0.40+0.20*fract(seed*17.37)); highp vec2 d=(f-center)/vec2(0.34,0.19); highp float edge=length(d)+0.10*sin(f.x*23.0+f.y*17.0)+0.06*sin(f.y*41.0); mediump float puddle=(1.0-smoothstep(0.75,1.0,edge))*step(0.64,seed)*smoothstep(0.15,0.75,gtaWet); if(gtaWorldOn>0.5 && gtaBasin.w>0.03){highp vec2 delta=(world.xy-gtaBasin.xy)/vec2(5.0,2.5); mediump float pool=(1.0-smoothstep(0.65,1.0,length(delta)))*(1.0-smoothstep(gtaBasin.w,gtaBasin.w+0.05,abs(world.z-gtaBasin.z))); puddle=max(puddle*0.35,pool*smoothstep(0.15,0.75,gtaWet));} highp vec2 q=fract(p*vec2(5.0,10.0))-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*vec2(5.0,10.0)),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.12*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.58+vec3(0.12,0.15,0.18),puddle*0.75); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.001*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.30); } gl_FragColor.rgb+=vec3(0.06,0.07,0.08)*ring*puddle*gtaRain;";
  } else {
   s+="gl_FragColor.rgb*=1.0-0.08*gtaWet;";
  }
@@ -173,7 +173,12 @@ bool invertMatrix(const GLfloat* m,GLfloat* out){
  for(int i=0;i<4;++i){int p=i;for(int j=i+1;j<4;++j)if(std::fabs(a[j][i])>std::fabs(a[p][i]))p=j;if(std::fabs(a[p][i])<1e-10)return false;for(int k=0;k<8;++k)std::swap(a[p][k],a[i][k]);double d=a[i][i];for(int k=0;k<8;++k)a[i][k]/=d;for(int j=0;j<4;++j)if(j!=i){d=a[j][i];for(int k=0;k<8;++k)a[j][k]-=d*a[i][k];}}
  for(int i=0;i<4;++i)for(int j=0;j<4;++j)out[j*4+i]=static_cast<float>(a[i][j+4]);return true;
 }
+std::mutex basinMutex;
+struct Basin {float x=0,y=0,z=0,depth=0;};
+Basin basin;
 void worldUniforms(GLint p){
+ GLint bl=glGetUniformLocation(p,"gtaBasin");if(bl>=0){std::lock_guard<std::mutex> lock(basinMutex);glUniform4f(bl,basin.x,basin.y,basin.z,basin.depth);}
+
  GLint on=glGetUniformLocation(p,"gtaWorldOn");if(on<0)return;glUniform1f(on,0);if(!inRoad||roadWet<=0.02f)return;
  GLint v=glGetUniformLocation(p,"ViewMatrix"),q=glGetUniformLocation(p,"ProjMatrix"),iv=glGetUniformLocation(p,"gtaInvVP"),vp=glGetUniformLocation(p,"gtaViewport");if(v<0||q<0||iv<0||vp<0)return;
  GLfloat a[16],b[16],m[16]={},inv[16];glGetUniformfv(p,v,a);glGetUniformfv(p,q,b);
@@ -342,6 +347,16 @@ std::atomic<unsigned> ground3Count{0};
 float ground3Probe(float x,float y,float z,bool* found,void** entity){
  float result=ground3Original(x,y,z,found,entity);
  unsigned n=++ground3Count;
+ static thread_local auto next=std::chrono::steady_clock::now();
+ auto now=std::chrono::steady_clock::now();
+ if(found&&*found&&std::isfinite(result)&&nativeRain&&*nativeRain>0.08f&&now>=next){
+ next=now+std::chrono::milliseconds(500);
+ float rim=10000.0f;bool valid=true;
+ const float offsets[8][2]={{2,0},{-2,0},{0,2},{0,-2},{4,0},{-4,0},{0,4},{0,-4}};
+ for(const auto& o:offsets){bool ok=false;void* hit=nullptr;float h=ground3Original(x+o[0],y+o[1],result+1.5f,&ok,&hit);if(!ok||!std::isfinite(h)||std::fabs(h-result)>1.0f){valid=false;break;}rim=std::fmin(rim,h);}
+ if(valid&&rim-result>0.03f){std::lock_guard<std::mutex> lock(basinMutex);basin={x,y,result,std::fmin(0.15f,rim-result)};runtimeLog("basin x=%.2f y=%.2f z=%.2f depth=%.3f",x,y,result,basin.depth);}
+ }
+
  if(sampleProbe(n))runtimeLog("ground3 n=%u x=%.3f y=%.3f inputZ=%.3f groundZ=%.3f found=%d",n,x,y,z,result,found?int(*found):-1);
  return result;
 }
