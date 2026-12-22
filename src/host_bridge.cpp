@@ -34,8 +34,8 @@ namespace {
 void runtimeLog(const char* fmt, ...) {
  char line[512]; va_list args; va_start(args,fmt);
  std::vsnprintf(line,sizeof(line),fmt,args); va_end(args);
- __android_log_print(ANDROID_LOG_INFO,"GTA92","%s",line);
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA92_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA92_RUNTIME_LOG.txt"};
+ __android_log_print(ANDROID_LOG_INFO,"GTA93","%s",line);
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA93_RUNTIME_LOG.txt","/data/user/0/com.chahal.gtaww/files/GTA93_RUNTIME_LOG.txt"};
  for(const char* path:paths) {
   FILE* f=std::fopen(path,"a"); if(!f) continue;
   std::fprintf(f,"%s\n",line); std::fclose(f); return;
@@ -111,21 +111,22 @@ void reportFramebuffers(){
 }
 void captureScene(EGLSurface surface) {
  EGLContext ctx=eglGetCurrentContext(); if(ctx!=sceneContext){sceneContext=ctx;sceneTex=0;sceneReady=false;sceneW=sceneH=0;}
- EGLint w=0,h=0; auto d=eglGetCurrentDisplay(); if(!eglQuerySurface(d,surface,EGL_WIDTH,&w)||!eglQuerySurface(d,surface,EGL_HEIGHT,&h)||w<=0||h<=0) return;
- GLint readFb=0,drawFb=0,tex=0,viewport[4]={}; glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&readFb); glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&drawFb); glGetIntegerv(GL_VIEWPORT,viewport);
- static thread_local unsigned attempts=0; ++attempts;
- if(drawFb!=0){if(attempts%120==1)runtimeLog("capture deferred: drawFBO=%d readFBO=%d viewport=%dx%d",drawFb,readFb,viewport[2],viewport[3]);return;}
- if(readFb!=0)glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
- if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){if(readFb!=0)glBindFramebuffer(GL_READ_FRAMEBUFFER,readFb);return;}
- glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex); if(!sceneTex) glGenTextures(1,&sceneTex);
- if(sceneTex){
- glBindTexture(GL_TEXTURE_2D,sceneTex); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
- if(w!=sceneW||h!=sceneH)glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,0,0,w,h,0);else glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,w,h);
- // GLES3 has no glGetTexLevelParameteriv; dimensions are tracked after copy.
- sceneW=w;sceneH=h;
- glBindTexture(GL_TEXTURE_2D,tex); sceneReady=true;++sceneCaptures;
+ EGLint sw=0,sh=0; auto d=eglGetCurrentDisplay(); if(!eglQuerySurface(d,surface,EGL_WIDTH,&sw)||!eglQuerySurface(d,surface,EGL_HEIGHT,&sh))return;
+ GLint readFb=0,drawFb=0,tex=0,v[4]={},samples=0;
+ glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&readFb);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&drawFb);glGetIntegerv(GL_VIEWPORT,v);glGetIntegerv(GL_SAMPLES,&samples);
+ int w=drawFb?v[2]:sw,h=drawFb?v[3]:sh;
+ if(w<sw/2||h<sh/2||samples>0){sceneReady=false;return;}
+ static thread_local auto next=std::chrono::steady_clock::now();auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::milliseconds(100);
+ sceneReady=false;glBindFramebuffer(GL_READ_FRAMEBUFFER,drawFb);
+ if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){
+ glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex);if(!sceneTex)glGenTextures(1,&sceneTex);
+ if(sceneTex){glBindTexture(GL_TEXTURE_2D,sceneTex);
+ glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+ if(w!=sceneW||h!=sceneH)glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,0,0,w,h,0);else glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,w,h);
+ GLenum error=glGetError();if(error==GL_NO_ERROR){sceneW=w;sceneH=h;sceneReady=true;++sceneCaptures;}else{sceneW=sceneH=0;runtimeLog("scene copy error=%x",error);}
+ glBindTexture(GL_TEXTURE_2D,tex);}
  }
- if(readFb!=0)glBindFramebuffer(GL_READ_FRAMEBUFFER,readFb);
+ glBindFramebuffer(GL_READ_FRAMEBUFFER,readFb);
 }
 struct SceneBinding { GLint active=0,old=0; bool bound=false; SceneBinding(){if(!inRoad||roadWet<=0.02f||!sceneReady||eglGetCurrentContext()!=sceneContext)return; GLint p=0,units=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);if(!p)return; GLint loc=glGetUniformLocation(p,"gtaScene");if(loc<0)return; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);if(units<8)return; GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count); for(GLint i=0;i<count;++i){GLchar name[256];GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);if(type==GL_SAMPLER_2D||type==GL_SAMPLER_CUBE){if(std::strcmp(name,"gtaScene")==0)continue; if(size!=1)return;GLint l=glGetUniformLocation(p,name),v=0;if(l>=0){glGetUniformiv(p,l,&v);if(v==7)return;}}else if(type==GL_SAMPLER_3D||type==GL_SAMPLER_2D_ARRAY||type==GL_SAMPLER_2D_SHADOW)return;} glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,sceneTex);glUniform1i(loc,7); GLint z=glGetUniformLocation(p,"gtaSceneSize");if(z>=0)glUniform2f(z,sceneW,sceneH); GLint a=glGetUniformLocation(p,"gtaSceneOn");if(a>=0)glUniform1f(a,1);bound=true;++sceneBindings;} ~SceneBinding(){if(!bound)return;glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(active);} };
 const float* nativeWet=nullptr;
@@ -135,7 +136,7 @@ using SourceFn=void(*)(GLuint,GLsizei,const GLchar* const*,const GLint*);
 SourceFn sourceOriginal=nullptr;
 void dumpShader(GLuint shader,GLint type,GLsizei count,const GLchar* const* strings,const GLint* lengths){
  static std::atomic<unsigned> dumped{0};if(count<=0||!strings||dumped.fetch_add(1)>=256)return;
- const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA92_SHADERS.txt","/data/user/0/com.chahal.gtaww/files/GTA92_SHADERS.txt"};
+ const char* paths[]={"/sdcard/Android/data/com.chahal.gtaww/files/GTA93_SHADERS.txt","/data/user/0/com.chahal.gtaww/files/GTA93_SHADERS.txt"};
  for(auto path:paths){FILE* f=std::fopen(path,"a");if(!f)continue;std::fprintf(f,"\n=== shader %u type 0x%x context %p ===\n",shader,type,eglGetCurrentContext());size_t budget=65536;for(GLsizei j=0;j<count&&budget;++j){if(!strings[j])continue;size_t n=lengths&&lengths[j]>=0?static_cast<size_t>(lengths[j]):std::strlen(strings[j]);if(n>budget)n=budget;std::fwrite(strings[j],1,n,f);budget-=n;}std::fprintf(f,"\n=== end ===\n");std::fclose(f);break;}
 }
 void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
@@ -214,7 +215,7 @@ void roadPass() {
  }
  static thread_local float accumulated=0; static thread_local auto last=std::chrono::steady_clock::now();
  auto now=std::chrono::steady_clock::now(); float dt=std::fmin(0.25f,std::chrono::duration<float>(now-last).count()); last=now;
- float target=roadRain>0.08f?roadWet:0.0f; float rate=target>accumulated?0.0125f:0.004f;
+ float target=roadRain>0.08f?roadWet:0.0f; float rate=target>accumulated?0.025f:0.004f;
  accumulated+=std::fmax(-rate*dt,std::fmin(rate*dt,target-accumulated));
  roadWet=(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) ? accumulated : 0.0f;
  void* q=queueGlobal?*queueGlobal:nullptr;
@@ -381,7 +382,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA92 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA93 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
