@@ -297,16 +297,43 @@ void installQueueBridge(void* game,uintptr_t base){
  if(a&&b && replaceSlot(base+0x82a8c0,flush,&queueFlush,flushOriginal))hookedQueue=*queueGlobal;
  runtimeLog("RenderQueue road bridge: %s",hookedQueue?"installed":"rejected");
 }
-using ShadowFn=void(*)();
+using ShadowFn=void(*)(bool);
 ShadowFn staticShadowOriginal=nullptr,storedShadowOriginal=nullptr;
 std::atomic<unsigned> staticShadowCalls{0},storedShadowCalls{0};
-void staticShadowProbe(){++staticShadowCalls;staticShadowOriginal();}
-void storedShadowProbe(){++storedShadowCalls;storedShadowOriginal();}
+void staticShadowProbe(bool b){++staticShadowCalls;staticShadowOriginal(b);}
+void storedShadowProbe(bool b){++storedShadowCalls;storedShadowOriginal(b);}
+using BindFb=void(*)(GLenum,GLuint);
+using AttachTex=void(*)(GLenum,GLenum,GLenum,GLuint,GLint);
+using GroundFn=float(*)(float,float);
+using PassFn=void(*)();
+using ResolveFn=void(*)(float);
+BindFb bindFbOriginal=nullptr;
+AttachTex attachTexOriginal=nullptr;
+GroundFn groundOriginal=nullptr;
+PassFn altOriginal=nullptr,flushAltOriginal=nullptr,bindShadowOriginal=nullptr;
+ResolveFn resolveShadowOriginal=nullptr;
+std::atomic<unsigned> bindCount{0},attachCount{0},groundCount{0},altCount{0},flushAltCount{0},shadowBindCount{0},resolveCount{0};
+bool sampleProbe(unsigned n){return n<=16 || n%1024==0;}
+void bindFbProbe(GLenum t,GLuint f){bindFbOriginal(t,f);unsigned n=++bindCount;if(sampleProbe(n))runtimeLog("FBO bind n=%u target=%x id=%u context=%p",n,t,f,eglGetCurrentContext());}
+void attachTexProbe(GLenum t,GLenum a,GLenum tt,GLuint tex,GLint level){attachTexOriginal(t,a,tt,tex,level);unsigned n=++attachCount;if(sampleProbe(n))runtimeLog("FBO attach n=%u target=%x attachment=%x texture=%u level=%d",n,t,a,tex,level);}
+float groundProbe(float x,float y){float z=groundOriginal(x,y);unsigned n=++groundCount;if(sampleProbe(n))runtimeLog("ground n=%u x=%.3f y=%.3f z=%.3f",n,x,y,z);return z;}
+void passTrace(const char* name,unsigned n){if(!sampleProbe(n)||eglGetCurrentContext()==EGL_NO_CONTEXT)return;GLint r=0,d=0;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&r);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&d);runtimeLog("%s n=%u read=%d draw=%d",name,n,r,d);}
+void altProbe(){unsigned n=++altCount;passTrace("alt bind before",n);altOriginal();passTrace("alt bind after",n);}
+void flushAltProbe(){unsigned n=++flushAltCount;passTrace("alt flush before",n);flushAltOriginal();passTrace("alt flush after",n);}
+void bindShadowProbe(){unsigned n=++shadowBindCount;passTrace("shadow bind before",n);bindShadowOriginal();passTrace("shadow bind after",n);}
+void resolveShadowProbe(float f){unsigned n=++resolveCount;passTrace("shadow resolve before",n);resolveShadowOriginal(f);passTrace("shadow resolve after",n);}
 void installShadowProbes(void* game,uintptr_t base){
- auto a=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStaticShadowsEv"));
- auto b=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStoredShadowsEv"));
+ auto a=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStaticShadowsEb"));
+ auto b=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStoredShadowsEb"));
  if(a)replaceSlot(base+0x82ff58,a,&staticShadowProbe,staticShadowOriginal);
  if(b)replaceSlot(base+0x82ff60,b,&storedShadowProbe,storedShadowOriginal);
+ replaceSlot(base+0x8384b8,reinterpret_cast<BindFb>(dlsym(game,"glBindFramebuffer")),&bindFbProbe,bindFbOriginal);
+ replaceSlot(base+0x8384c8,reinterpret_cast<AttachTex>(dlsym(game,"glFramebufferTexture2D")),&attachTexProbe,attachTexOriginal);
+ replaceSlot(base+0x82c720,reinterpret_cast<GroundFn>(dlsym(game,"_ZN6CWorld19FindGroundZForCoordEff")),&groundProbe,groundOriginal);
+ replaceSlot(base+0x837e58,reinterpret_cast<PassFn>(dlsym(game,"_Z23emu_BindAltRenderTargetv")),&altProbe,altOriginal);
+ replaceSlot(base+0x830078,reinterpret_cast<PassFn>(dlsym(game,"_Z24emu_FlushAltRenderTargetv")),&flushAltProbe,flushAltOriginal);
+ replaceSlot(base+0x830018,reinterpret_cast<PassFn>(dlsym(game,"_Z26emu_BindShadowRenderTargetv")),&bindShadowProbe,bindShadowOriginal);
+ replaceSlot(base+0x830020,reinterpret_cast<ResolveFn>(dlsym(game,"_Z23emu_ResolveShadowTargetf")),&resolveShadowProbe,resolveShadowOriginal);
 }
 void auditNativeImports(void* game){
  struct Entry{const char* name;};
@@ -365,7 +392,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    __android_log_print(ANDROID_LOG_INFO,"GTA80","Road renderer symbol: %s; shader builder symbol: %s",roads?"resolved":"missing",shaderBuilder?"resolved":"missing");
    const char* required[] = {"_Z17BuildVertexSourcej","_Z16BuildPixelSourcej","_Z22emu_CustomShaderCreatePKcS0_","_Z19emu_CustomShaderSetPv","_Z19emu_GetCustomShaderv","_Z23emu_CustomShaderUniformPvjiPf","_ZN10CCullZones9CamNoRainEv","_ZN10CCullZones12PlayerNoRainEv","_ZN5CGame25CanSeeOutSideFromCurrAreaEv","_Z18UseAdvancedShadowsi","_ZN11CWaterLevel11RenderWaterEv","gGameState","_Z22emu_CustomShaderDeletePv","_ZN11CWaterLevel14PreRenderWaterEv","_ZN8CMirrors17RenderReflectionsEv","_ZN8CCoronas17RenderReflectionsEv","_ZN8CWeather17RenderRainStreaksEv","_ZN8CWeather8WetRoadsE","_ZN8CCoronas19RenderSunReflectionEv","_Z23emu_BindAltRenderTargetv","_Z24emu_FlushAltRenderTargetv","_Z26emu_BindShadowRenderTargetv","_Z23emu_ResolveShadowTargetf","_Z13emu_SetEnvMapPvfi","_ZN9CRenderer23ConstructReflectionListEv"};
    unsigned resolved=0;
-   const char* extra[]={"_ZN6CWorld19FindGroundZForCoordEff","_ZN8CShadows19RenderStaticShadowsEv","_ZN8CShadows19RenderStoredShadowsEv","_Z17BuildVertexSourcej","_Z16BuildPixelSourcej","glBindFramebuffer","glBlitFramebuffer","glFramebufferTexture2D"};
+   const char* extra[]={"_ZN6CWorld19FindGroundZForCoordEff","_ZN8CShadows19RenderStaticShadowsEb","_ZN8CShadows19RenderStoredShadowsEb","_Z17BuildVertexSourcej","_Z16BuildPixelSourcej","glBindFramebuffer","glBlitFramebuffer","glFramebufferTexture2D"};
    for(auto name:extra){void* ptr=dlsym(game,name);Dl_info di{};if(ptr&&dladdr(ptr,&di))runtimeLog("ABI %s offset=0x%llx",name,(unsigned long long)(reinterpret_cast<uintptr_t>(ptr)-reinterpret_cast<uintptr_t>(di.dli_fbase)));else runtimeLog("ABI %s unresolved",name);}
    for(const char* name:required) {
     if(dlsym(game,name)) ++resolved;
