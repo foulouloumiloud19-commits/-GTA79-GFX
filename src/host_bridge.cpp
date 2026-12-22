@@ -63,6 +63,26 @@ thread_local GLuint sceneTex=0;
 thread_local EGLContext sceneContext=EGL_NO_CONTEXT;
 thread_local int sceneW=0,sceneH=0;
 thread_local bool sceneReady=false;
+struct FboObservation { GLint id=0, viewport[4]={}; unsigned draws=0; };
+thread_local std::vector<FboObservation> observedFbos;
+void observeFramebuffer(){
+ static thread_local unsigned sample=0; if((++sample & 127u)!=0)return;
+ GLint id=0,v[4]={};glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&id);glGetIntegerv(GL_VIEWPORT,v);
+ for(auto &o:observedFbos)if(o.id==id && o.viewport[2]==v[2] && o.viewport[3]==v[3]){++o.draws;return;}
+ if(observedFbos.size()<64){FboObservation o;o.id=id;std::memcpy(o.viewport,v,sizeof(v));o.draws=1;observedFbos.push_back(o);}
+}
+void reportFramebuffers(){
+ static thread_local auto next=std::chrono::steady_clock::now();
+ auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::seconds(10);
+ GLint previous=0;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previous);
+ for(const auto &o:observedFbos){
+ GLint kind=0,name=0,samples=-1;GLenum status=0;
+ if(o.id==0){glBindFramebuffer(GL_READ_FRAMEBUFFER,0);status=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);}
+ else if(glIsFramebuffer(o.id)){glBindFramebuffer(GL_READ_FRAMEBUFFER,o.id);status=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);if(status==GL_FRAMEBUFFER_COMPLETE){glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&kind);if(kind!=GL_NONE)glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&name);}}
+ runtimeLog("FBO candidate id=%d viewport=%dx%d sampledDraws=%u status=0x%x colorType=0x%x colorName=%d",o.id,o.viewport[2],o.viewport[3],o.draws,status,kind,name);
+ }
+ glBindFramebuffer(GL_READ_FRAMEBUFFER,previous);observedFbos.clear();
+}
 void captureScene(EGLSurface surface) {
  EGLContext ctx=eglGetCurrentContext(); if(ctx!=sceneContext){sceneContext=ctx;sceneTex=0;sceneReady=false;sceneW=sceneH=0;}
  EGLint w=0,h=0; auto d=eglGetCurrentDisplay(); if(!eglQuerySurface(d,surface,EGL_WIDTH,&w)||!eglQuerySurface(d,surface,EGL_HEIGHT,&h)||w<=0||h<=0) return;
@@ -151,8 +171,8 @@ struct WetBlend {
   if(!enabled) glDisable(GL_BLEND);
  }
 };
-void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { ++drawCalls; if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); SceneBinding scene; WetBlend b; elementsOriginal(m,n,t,p); }
-void roadDrawArrays(GLenum m,GLint first,GLsizei n) { ++drawCalls; if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); SceneBinding scene; WetBlend b; arraysOriginal(m,first,n); }
+void roadDrawElements(GLenum m,GLsizei n,GLenum t,const void* p) { ++drawCalls; observeFramebuffer(); if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); SceneBinding scene; WetBlend b; elementsOriginal(m,n,t,p); }
+void roadDrawArrays(GLenum m,GLint first,GLsizei n) { ++drawCalls; observeFramebuffer(); if(inRoad && roadWet>0.02f) ++wetDraws; wetUniforms(); SceneBinding scene; WetBlend b; arraysOriginal(m,first,n); }
 void roadPass() {
  ++roadCalls; float old=roadWet, oldRain=roadRain; bool oldScope=inRoad; inRoad=true; roadWet=0; roadRain=0;
  if(outsideQuery && cameraDryQuery && playerDryQuery && outsideQuery() && !cameraDryQuery() && !playerDryQuery()) {
@@ -335,6 +355,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u queuedRanges=%u queuedDraws=%u wetUniformDraws=%u sceneCaptures=%u sceneBindings=%u queueFlushes=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load(),queuedRanges.load(),queuedDraws.load(),wetUniformDraws.load(),sceneCaptures.load(),sceneBindings.load(),queueFlushes.load()); }
    }
   }
+  reportFramebuffers();
   if(nativeWet && std::isfinite(*nativeWet) && *nativeWet>0.02f) captureScene(surface); else sceneReady=false;
   dlclose(game);
  }
