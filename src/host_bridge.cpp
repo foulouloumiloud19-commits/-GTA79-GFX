@@ -322,7 +322,17 @@ void altProbe(){unsigned n=++altCount;passTrace("alt bind before",n);altOriginal
 void flushAltProbe(){unsigned n=++flushAltCount;passTrace("alt flush before",n);flushAltOriginal();passTrace("alt flush after",n);}
 void bindShadowProbe(){unsigned n=++shadowBindCount;passTrace("shadow bind before",n);bindShadowOriginal();passTrace("shadow bind after",n);}
 void resolveShadowProbe(float f){unsigned n=++resolveCount;passTrace("shadow resolve before",n);resolveShadowOriginal(f);passTrace("shadow resolve after",n);}
+using Ground3Fn=float(*)(float,float,float,bool*,void**);
+Ground3Fn ground3Original=nullptr;
+std::atomic<unsigned> ground3Count{0};
+float ground3Probe(float x,float y,float z,bool* found,void** entity){
+ float result=ground3Original(x,y,z,found,entity);
+ unsigned n=++ground3Count;
+ if(sampleProbe(n))runtimeLog("ground3 n=%u x=%.3f y=%.3f inputZ=%.3f groundZ=%.3f found=%d",n,x,y,z,result,found?int(*found):-1);
+ return result;
+}
 void installShadowProbes(void* game,uintptr_t base){
+ replaceSlot(base+0x82d208,reinterpret_cast<Ground3Fn>(dlsym(game,"_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity")),&ground3Probe,ground3Original);
  auto a=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStaticShadowsEb"));
  auto b=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStoredShadowsEb"));
  if(a)replaceSlot(base+0x82ff58,a,&staticShadowProbe,staticShadowOriginal);
