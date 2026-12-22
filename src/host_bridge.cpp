@@ -60,7 +60,11 @@ void queueFlush(void* q){flushOriginal(q);if(q==hookedQueue){std::lock_guard<std
 void runRoadCommand(char** p,QueueCommand original){float ow=roadWet,orr=roadRain;bool os=inRoad; if(!os && p && *p){uintptr_t address=reinterpret_cast<uintptr_t>(*p) & UINT64_C(0x00ffffffffffffff);std::lock_guard<std::mutex> lock(rangeMutex);for(auto it=ranges.begin();it!=ranges.end();){if(address>=it->hi){++it;continue;}if(address>=it->lo && address<it->hi){roadWet=it->wet;roadRain=it->rain;inRoad=true;++queuedDraws;break;}++it;}} original(p);roadWet=ow;roadRain=orr;inRoad=os;}
 void indexedQueued(char** p){runRoadCommand(p,indexedCommand);}
 void arraysQueued(char** p){runRoadCommand(p,arraysCommand);}
-thread_local GLuint sceneTex=0;
+thread_local GLuint sceneTex=0, depthTex=0;
+thread_local bool depthReady=false;
+thread_local GLfloat frameVP[16]={}, captureVP[16]={};
+thread_local bool frameVPReady=false;
+std::atomic<unsigned> depthCopies{0};
 thread_local EGLContext sceneContext=EGL_NO_CONTEXT;
 thread_local int sceneW=0,sceneH=0;
 thread_local bool sceneReady=false;
@@ -112,14 +116,14 @@ void reportFramebuffers(){
 void captureScene(EGLSurface surface) {
  EGLContext ctx=eglGetCurrentContext(); if(ctx==EGL_NO_CONTEXT)return;
  static thread_local GLuint copyFbo=0;
- if(ctx!=sceneContext){sceneContext=ctx;sceneTex=0;copyFbo=0;sceneReady=false;sceneW=sceneH=0;}
+ if(ctx!=sceneContext){sceneContext=ctx;sceneTex=0;depthTex=0;depthReady=false;frameVPReady=false;copyFbo=0;sceneReady=false;sceneW=sceneH=0;}
  EGLint sw=0,sh=0; auto d=eglGetCurrentDisplay(); if(!eglQuerySurface(d,surface,EGL_WIDTH,&sw)||!eglQuerySurface(d,surface,EGL_HEIGHT,&sh))return;
  GLint readFb=0,drawFb=0,tex=0,v[4]={},samples=0;
  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&readFb);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&drawFb);glGetIntegerv(GL_VIEWPORT,v);glGetIntegerv(GL_SAMPLES,&samples);
  int w=drawFb?v[2]:sw,h=drawFb?v[3]:sh;
  if(w<sw/2||h<sh/2||samples>0){sceneReady=false;return;}
- static thread_local auto next=std::chrono::steady_clock::now();auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::milliseconds(100);
- sceneReady=false;glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex);
+ static thread_local auto next=std::chrono::steady_clock::now();auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::milliseconds(33);
+ sceneReady=false;depthReady=false;glGetIntegerv(GL_TEXTURE_BINDING_2D,&tex);
  GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
  if(!sceneTex)glGenTextures(1,&sceneTex);
  if(!copyFbo)glGenFramebuffers(1,&copyFbo);
@@ -136,13 +140,54 @@ void captureScene(EGLSurface surface) {
  if(scissor)glDisable(GL_SCISSOR_TEST);
  glBlitFramebuffer(drawFb?v[0]:0,drawFb?v[1]:0,(drawFb?v[0]:0)+w,(drawFb?v[1]:0)+h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
  GLenum error=glGetError();if(error==GL_NO_ERROR){sceneW=w;sceneH=h;sceneReady=true;++sceneCaptures;}else{sceneW=sceneH=0;runtimeLog("scene blit error=%x",error);}
+ if(sceneReady && drawFb && frameVPReady){
+ GLint kind=0,name=0,fmt=0,oldRb=0,rw=0,rh=0;
+ glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&kind);
+ if(kind==GL_RENDERBUFFER){
+ glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&name);
+ glGetIntegerv(GL_RENDERBUFFER_BINDING,&oldRb);glBindRenderbuffer(GL_RENDERBUFFER,name);
+ glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_INTERNAL_FORMAT,&fmt);
+ glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_WIDTH,&rw);glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_HEIGHT,&rh);glBindRenderbuffer(GL_RENDERBUFFER,oldRb);
+ GLenum format=GL_DEPTH_COMPONENT,ty=GL_UNSIGNED_INT;
+ if(fmt==GL_DEPTH_COMPONENT16)ty=GL_UNSIGNED_SHORT;
+ if(fmt==GL_DEPTH_COMPONENT32F)ty=GL_FLOAT;
+ if(fmt==GL_DEPTH24_STENCIL8){format=GL_DEPTH_STENCIL;ty=GL_UNSIGNED_INT_24_8;}
+ if((fmt==GL_DEPTH_COMPONENT16||fmt==GL_DEPTH_COMPONENT24||fmt==GL_DEPTH_COMPONENT32F||fmt==GL_DEPTH24_STENCIL8)&&rw==w&&rh==h&&v[0]==0&&v[1]==0){
+ static thread_local int dw=0,dh=0,df=0;
+ if(!depthTex){glGenTextures(1,&depthTex);dw=dh=df=0;}
+ glBindTexture(GL_TEXTURE_2D,depthTex);
+ if(dw!=w||dh!=h||df!=fmt){glTexImage2D(GL_TEXTURE_2D,0,fmt,w,h,0,format,ty,nullptr);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);dw=w;dh=h;df=fmt;}
+ glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,depthTex,0);
+ if(glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){
+ glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+ if(glGetError()==GL_NO_ERROR){depthReady=true;std::memcpy(captureVP,frameVP,sizeof(frameVP));unsigned n=++depthCopies;if(n==1||n%120==0)runtimeLog("SSR depth copies=%u format=%x",n,fmt);}
+ }
+ glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,0,0);
+ }
+ }
+ }
  if(scissor)glEnable(GL_SCISSOR_TEST);
  }
  glReadBuffer(static_cast<GLenum>(oldReadBuffer));
  }
  glBindFramebuffer(GL_DRAW_FRAMEBUFFER,drawFb);glBindFramebuffer(GL_READ_FRAMEBUFFER,readFb);glBindTexture(GL_TEXTURE_2D,tex);
 }
-struct SceneBinding { GLint active=0,old=0; bool bound=false; SceneBinding(){if(!inRoad||roadWet<=0.02f||!sceneReady||eglGetCurrentContext()!=sceneContext)return; GLint p=0,units=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);if(!p)return; GLint loc=glGetUniformLocation(p,"gtaScene");if(loc<0)return; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);if(units<8)return; GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count); for(GLint i=0;i<count;++i){GLchar name[256];GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);if(type==GL_SAMPLER_2D||type==GL_SAMPLER_CUBE){if(std::strcmp(name,"gtaScene")==0)continue; if(size!=1)return;GLint l=glGetUniformLocation(p,name),v=0;if(l>=0){glGetUniformiv(p,l,&v);if(v==7)return;}}else if(type==GL_SAMPLER_3D||type==GL_SAMPLER_2D_ARRAY||type==GL_SAMPLER_2D_SHADOW)return;} glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,sceneTex);glUniform1i(loc,7); GLint z=glGetUniformLocation(p,"gtaSceneSize");if(z>=0)glUniform2f(z,sceneW,sceneH); GLint a=glGetUniformLocation(p,"gtaSceneOn");if(a>=0)glUniform1f(a,1);bound=true;++sceneBindings;} ~SceneBinding(){if(!bound)return;glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(active);} };
+struct SceneBinding {
+ GLint active=0,old=0,oldDepth=0;bool bound=false;
+ SceneBinding(){
+ if(!inRoad||roadWet<=0.02f||!sceneReady||!depthReady||eglGetCurrentContext()!=sceneContext)return;
+ GLint p=0,units=0;glGetIntegerv(GL_CURRENT_PROGRAM,&p);if(!p)return;
+ GLint loc=glGetUniformLocation(p,"gtaScene"),dep=glGetUniformLocation(p,"gtaDepth"),mat=glGetUniformLocation(p,"gtaCaptureVP");if(loc<0||dep<0||mat<0)return;
+ glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);if(units<8)return;
+ GLint count=0;glGetProgramiv(p,GL_ACTIVE_UNIFORMS,&count);
+ for(GLint i=0;i<count;++i){GLchar name[256];GLsizei len=0;GLint size=0;GLenum type=0;glGetActiveUniform(p,i,sizeof(name),&len,&size,&type,name);
+ if(type==GL_SAMPLER_2D||type==GL_SAMPLER_CUBE){if(!std::strcmp(name,"gtaScene")||!std::strcmp(name,"gtaDepth"))continue;if(size!=1)return;GLint l=glGetUniformLocation(p,name),v=0;if(l>=0){glGetUniformiv(p,l,&v);if(v==6||v==7)return;}}
+ else if(type==GL_SAMPLER_3D||type==GL_SAMPLER_2D_ARRAY||type==GL_SAMPLER_2D_SHADOW)return;}
+ glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE6);glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldDepth);glBindTexture(GL_TEXTURE_2D,depthTex);glUniform1i(dep,6);
+ glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,sceneTex);glUniform1i(loc,7);glUniformMatrix4fv(mat,1,GL_FALSE,captureVP);
+ GLint z=glGetUniformLocation(p,"gtaSceneSize");if(z>=0)glUniform2f(z,sceneW,sceneH);GLint a=glGetUniformLocation(p,"gtaSceneOn");if(a>=0)glUniform1f(a,1);bound=true;++sceneBindings;}
+ ~SceneBinding(){if(!bound)return;glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,oldDepth);glActiveTexture(active);}
+};
 const float* nativeWet=nullptr;
 const float* nativeRain=nullptr;
 std::atomic<unsigned> wetDraws{0}, uvShaders{0};
@@ -173,9 +218,9 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
  }
  if(!uv.empty()) ++uvShaders;
  static std::atomic<unsigned> sourceReports{0}; if(sourceReports.fetch_add(1)<64){runtimeLog("shader id=%u UV=%s WorldPos=%d WorldNormal=%d ObjMatrix=%d ViewMatrix=%d",shader,uv.c_str(),s.find("WorldPos")!=std::string::npos,s.find("WorldNormal")!=std::string::npos,s.find("ObjMatrix")!=std::string::npos,s.find("ViewMatrix")!=std::string::npos);}
- s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nuniform highp mat4 gtaInvVP;\nuniform highp vec4 gtaBasin;\nuniform highp vec4 gtaViewport;\nuniform mediump float gtaWorldOn;\nmediump float gtaPool(highp vec3 w,highp vec4 c,highp vec4 a){highp vec2 d=w.xy-c.xy;if(abs(d.x)>3.0||abs(d.y)>3.0||abs(w.z-c.z)>0.25)return 0.0;highp vec2 q=vec2(dot(d,a.zw),dot(d,vec2(-a.w,a.z)))/a.xy;return (1.0-smoothstep(0.75,1.0,length(q)+0.06*sin(q.x*13.0+q.y*9.0)))*(1.0-smoothstep(c.w,c.w+0.05,abs(w.z-c.z)));}\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
+ s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp sampler2D gtaDepth;\nuniform highp mat4 gtaCaptureVP;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nuniform highp mat4 gtaInvVP;\nuniform highp vec4 gtaBasin;\nuniform highp vec4 gtaViewport;\nuniform mediump float gtaWorldOn;\nmediump float gtaPool(highp vec3 w,highp vec4 c,highp vec4 a){highp vec2 d=w.xy-c.xy;if(abs(d.x)>3.0||abs(d.y)>3.0||abs(w.z-c.z)>0.25)return 0.0;highp vec2 q=vec2(dot(d,a.zw),dot(d,vec2(-a.w,a.z)))/a.xy;return (1.0-smoothstep(0.75,1.0,length(q)+0.06*sin(q.x*13.0+q.y*9.0)))*(1.0-smoothstep(c.w,c.w+0.05,abs(w.z-c.z)));}\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
  if(!uv.empty()) {
-  s+="highp vec3 world=vec3(0.0); highp vec2 p="+uv+"*vec2(0.48,0.22); if(gtaWorldOn>0.5){highp vec2 ndc=(gl_FragCoord.xy-gtaViewport.xy)/gtaViewport.zw*2.0-1.0; highp vec4 wp=gtaInvVP*vec4(ndc,gl_FragCoord.z*2.0-1.0,1.0); if(abs(wp.w)>0.00001){world=wp.xyz/wp.w;p=world.xy/vec2(20.0,12.0);}} highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.30+0.40*seed,0.40+0.20*fract(seed*17.37)); highp vec2 d=(f-center)/vec2(0.34,0.16); highp float edge=length(d)+0.10*sin(f.x*23.0+f.y*17.0)+0.06*sin(f.y*41.0); mediump float puddle=(1.0-smoothstep(0.75,1.0,edge))*step(0.64,seed)*smoothstep(0.15,0.75,gtaWet); if(gtaWorldOn>0.5){mediump float procedural=puddle;puddle=0.0;puddle=max(puddle,gtaPool(world,vec4(-2716.500000,43.000000,3.260460,0.067664),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1821.000000,420.500000,15.774280,0.064476),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1760.500000,363.500000,6.804630,0.150000),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1679.000000,483.500000,32.619040,0.070518),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1634.250000,-491.750000,5.180820,0.059642),vec4(1.290570,0.500000,0.316224,0.948685)));puddle=max(puddle,gtaPool(world,vec4(-1632.750000,-488.000000,5.152870,0.059642),vec4(1.059020,0.500000,0.447212,0.894428)));puddle=max(puddle,gtaPool(world,vec4(-1631.250000,-484.500000,5.154740,0.059642),vec4(1.059020,0.500000,0.447212,0.894428)));puddle=max(puddle,gtaPool(world,vec4(-1629.750000,-481.000000,5.156610,0.059642),vec4(1.059020,0.500000,0.447212,0.894428)));puddle=max(puddle,gtaPool(world,vec4(-1628.500000,-478.000000,5.158480,0.059642),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-395.000000,-829.750000,45.595680,0.044113),vec4(1.059020,0.500000,0.894427,-0.447214)));puddle=max(puddle,gtaPool(world,vec4(44.250000,-646.250000,1.702350,0.049082),vec4(1.000000,0.500000,0.707107,-0.707107)));puddle=max(puddle,gtaPool(world,vec4(296.500000,-1574.750000,31.417140,0.049622),vec4(1.059020,0.500000,0.894427,0.447214)));puddle=max(puddle,gtaPool(world,vec4(326.000000,-1517.500000,31.880600,0.045607),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(348.000000,-830.000000,9.532270,0.071367),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(401.500000,-1240.500000,50.426340,0.056580),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(534.500000,50.000000,18.930450,0.073257),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(827.500000,-1028.500000,23.841040,0.047709),vec4(1.207110,0.500000,0.707107,0.707107)));puddle=max(puddle,gtaPool(world,vec4(836.500000,-1040.000000,23.810360,0.037857),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(965.000000,-952.500000,38.966930,0.036232),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(917.500000,-176.500000,9.268660,0.032749),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1250.500000,-412.500000,1.422250,0.036074),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1762.000000,-950.000000,43.907990,0.057369),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1706.500000,-465.000000,32.079870,0.032448),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1743.000000,1628.000000,7.184140,0.145757),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1912.500000,37.500000,33.263390,0.065453),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(2072.500000,1033.000000,9.374330,0.046656),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(2557.500000,1013.500000,9.680150,0.030850),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(procedural,puddle*smoothstep(0.15,0.75,gtaWet));} highp vec2 q=fract(p*vec2(5.0,10.0))-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*vec2(5.0,10.0)),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.12*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.58+vec3(0.12,0.15,0.18),puddle*0.75); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.001*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.30); } gl_FragColor.rgb+=vec3(0.06,0.07,0.08)*ring*puddle*gtaRain;";
+  s+="highp vec3 world=vec3(0.0); highp vec2 p="+uv+"*vec2(0.48,0.22); if(gtaWorldOn>0.5){highp vec2 ndc=(gl_FragCoord.xy-gtaViewport.xy)/gtaViewport.zw*2.0-1.0; highp vec4 wp=gtaInvVP*vec4(ndc,gl_FragCoord.z*2.0-1.0,1.0); if(abs(wp.w)>0.00001){world=wp.xyz/wp.w;p=world.xy/vec2(20.0,12.0);}} highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.30+0.40*seed,0.40+0.20*fract(seed*17.37)); highp vec2 d=(f-center)/vec2(0.34,0.16); highp float edge=length(d)+0.10*sin(f.x*23.0+f.y*17.0)+0.06*sin(f.y*41.0); mediump float puddle=(1.0-smoothstep(0.75,1.0,edge))*step(0.64,seed)*smoothstep(0.15,0.75,gtaWet); if(gtaWorldOn>0.5){mediump float procedural=puddle;puddle=0.0;puddle=max(puddle,gtaPool(world,vec4(-2716.500000,43.000000,3.260460,0.067664),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1821.000000,420.500000,15.774280,0.064476),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1760.500000,363.500000,6.804630,0.150000),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1679.000000,483.500000,32.619040,0.070518),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-1634.250000,-491.750000,5.180820,0.059642),vec4(1.290570,0.500000,0.316224,0.948685)));puddle=max(puddle,gtaPool(world,vec4(-1632.750000,-488.000000,5.152870,0.059642),vec4(1.059020,0.500000,0.447212,0.894428)));puddle=max(puddle,gtaPool(world,vec4(-1631.250000,-484.500000,5.154740,0.059642),vec4(1.059020,0.500000,0.447212,0.894428)));puddle=max(puddle,gtaPool(world,vec4(-1629.750000,-481.000000,5.156610,0.059642),vec4(1.059020,0.500000,0.447212,0.894428)));puddle=max(puddle,gtaPool(world,vec4(-1628.500000,-478.000000,5.158480,0.059642),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(-395.000000,-829.750000,45.595680,0.044113),vec4(1.059020,0.500000,0.894427,-0.447214)));puddle=max(puddle,gtaPool(world,vec4(44.250000,-646.250000,1.702350,0.049082),vec4(1.000000,0.500000,0.707107,-0.707107)));puddle=max(puddle,gtaPool(world,vec4(296.500000,-1574.750000,31.417140,0.049622),vec4(1.059020,0.500000,0.894427,0.447214)));puddle=max(puddle,gtaPool(world,vec4(326.000000,-1517.500000,31.880600,0.045607),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(348.000000,-830.000000,9.532270,0.071367),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(401.500000,-1240.500000,50.426340,0.056580),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(534.500000,50.000000,18.930450,0.073257),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(827.500000,-1028.500000,23.841040,0.047709),vec4(1.207110,0.500000,0.707107,0.707107)));puddle=max(puddle,gtaPool(world,vec4(836.500000,-1040.000000,23.810360,0.037857),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(965.000000,-952.500000,38.966930,0.036232),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(917.500000,-176.500000,9.268660,0.032749),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1250.500000,-412.500000,1.422250,0.036074),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1762.000000,-950.000000,43.907990,0.057369),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1706.500000,-465.000000,32.079870,0.032448),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1743.000000,1628.000000,7.184140,0.145757),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(1912.500000,37.500000,33.263390,0.065453),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(2072.500000,1033.000000,9.374330,0.046656),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(puddle,gtaPool(world,vec4(2557.500000,1013.500000,9.680150,0.030850),vec4(0.750000,0.750000,1.000000,0.000000)));puddle=max(procedural,puddle*smoothstep(0.15,0.75,gtaWet));} highp vec2 q=fract(p*vec2(5.0,10.0))-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*vec2(5.0,10.0)),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.12*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.58+vec3(0.12,0.15,0.18),puddle*0.75); if(gtaSceneOn>0.5 && gtaWorldOn>0.5 && puddle>0.03){ highp vec2 nd=(gl_FragCoord.xy-gtaViewport.xy)/gtaViewport.zw*2.0-1.0; highp vec4 nearP=gtaInvVP*vec4(nd,-1.0,1.0); highp vec3 incident=normalize(world-nearP.xyz/nearP.w); highp vec3 normal=normalize(vec3(ring*gtaRain*0.015,0.0,1.0)); highp vec3 ray=reflect(incident,normal); highp float prev=-1.0; for(int i=0;i<16;i++){ highp float t=0.25+float(i)*0.65; highp vec4 clip=gtaCaptureVP*vec4(world+normal*0.08+ray*t,1.0); if(clip.w<=0.0)break; highp vec3 proj=clip.xyz/clip.w*0.5+0.5; if(proj.x<=0.0||proj.x>=1.0||proj.y<=0.0||proj.y>=1.0||proj.z<=0.0||proj.z>=1.0)break; highp float depth=texture2D(gtaDepth,proj.xy).r; highp float delta=proj.z-depth; if(i>0&&prev<0.0&&delta>=0.0&&delta<0.004&&depth<0.9999){ highp float fresnel=0.04+0.96*pow(1.0-clamp(dot(-incident,normal),0.0,1.0),5.0); gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,proj.xy).rgb,puddle*(0.2+0.65*fresnel));break;} prev=delta; } } gl_FragColor.rgb+=vec3(0.06,0.07,0.08)*ring*puddle*gtaRain;";
  } else {
   s+="gl_FragColor.rgb*=1.0-0.08*gtaWet;";
  }
@@ -197,7 +242,7 @@ void worldUniforms(GLint p){
  GLint v=glGetUniformLocation(p,"ViewMatrix"),q=glGetUniformLocation(p,"ProjMatrix"),iv=glGetUniformLocation(p,"gtaInvVP"),vp=glGetUniformLocation(p,"gtaViewport");if(v<0||q<0||iv<0||vp<0)return;
  GLfloat a[16],b[16],m[16]={},inv[16];glGetUniformfv(p,v,a);glGetUniformfv(p,q,b);
  for(int c=0;c<4;++c)for(int r=0;r<4;++r)for(int k=0;k<4;++k)m[c*4+r]+=b[k*4+r]*a[c*4+k];
- if(!invertMatrix(m,inv))return;GLint rect[4];glGetIntegerv(GL_VIEWPORT,rect);if(rect[2]<=0||rect[3]<=0)return;
+ if(!invertMatrix(m,inv))return;std::memcpy(frameVP,m,sizeof(m));frameVPReady=true;GLint rect[4];glGetIntegerv(GL_VIEWPORT,rect);if(rect[2]<=0||rect[3]<=0)return;
  glUniformMatrix4fv(iv,1,GL_FALSE,inv);glUniform4f(vp,rect[0],rect[1],rect[2],rect[3]);glUniform1f(on,1);
 }
 void wetUniforms() {
@@ -424,7 +469,7 @@ void installRoadBlend(void* game) {
 
 extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLDisplay display,EGLSurface surface) {
  static Host host;
- static const bool started=[](){ runtimeLog("GTA93 bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
+ static const bool started=[](){ runtimeLog("GTA96 SSR bridge entered; original swap=%s",host.swap?"resolved":"missing"); return true; }();
  (void)started;
  static thread_local bool reported=false;
  if(!reported && host.swap) {
