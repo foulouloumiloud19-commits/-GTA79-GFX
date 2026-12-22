@@ -297,6 +297,17 @@ void installQueueBridge(void* game,uintptr_t base){
  if(a&&b && replaceSlot(base+0x82a8c0,flush,&queueFlush,flushOriginal))hookedQueue=*queueGlobal;
  runtimeLog("RenderQueue road bridge: %s",hookedQueue?"installed":"rejected");
 }
+using ShadowFn=void(*)();
+ShadowFn staticShadowOriginal=nullptr,storedShadowOriginal=nullptr;
+std::atomic<unsigned> staticShadowCalls{0},storedShadowCalls{0};
+void staticShadowProbe(){++staticShadowCalls;staticShadowOriginal();}
+void storedShadowProbe(){++storedShadowCalls;storedShadowOriginal();}
+void installShadowProbes(void* game,uintptr_t base){
+ auto a=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStaticShadowsEv"));
+ auto b=reinterpret_cast<ShadowFn>(dlsym(game,"_ZN8CShadows19RenderStoredShadowsEv"));
+ if(a)replaceSlot(base+0x82ff58,a,&staticShadowProbe,staticShadowOriginal);
+ if(b)replaceSlot(base+0x82ff60,b,&storedShadowProbe,storedShadowOriginal);
+}
 void installRoadBlend(void* game) {
  static bool attempted=false; if(attempted) return; attempted=true;
  auto road=reinterpret_cast<RoadFn>(dlsym(game,"_ZN9CRenderer11RenderRoadsEv"));
@@ -316,6 +327,7 @@ void installRoadBlend(void* game) {
  bool ok=replaceSlot(base+0x82ff30,road,&roadPass,roadOriginal);
  if(ok) {
   installQueueBridge(game,base);
+  installShadowProbes(game,base);
   auto source=reinterpret_cast<SourceFn>(dlsym(game,"glShaderSource"));
   bool shaderHook=replaceSlot(base+0x838340,source,&wetSource,sourceOriginal);
   runtimeLog("Wet shader source hook: %s",shaderHook?"installed":"rejected");
@@ -387,7 +399,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     gfx_sync_host_weather(rainAllowed ? r : 0.0f, outdoor ? w : 0.0f);
     static thread_local auto next=std::chrono::steady_clock::now();
     auto now=std::chrono::steady_clock::now();
-    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u queuedRanges=%u queuedDraws=%u wetUniformDraws=%u sceneCaptures=%u sceneBindings=%u queueFlushes=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load(),queuedRanges.load(),queuedDraws.load(),wetUniformDraws.load(),sceneCaptures.load(),sceneBindings.load(),queueFlushes.load()); }
+    if(now>=next) { next=now+std::chrono::seconds(10); runtimeLog("shadow calls static=%u stored=%u",staticShadowCalls.load(),storedShadowCalls.load()); runtimeLog("rain=%.3f wet=%.3f outdoor=%d allowed=%d roads=%u draws=%u shaders=%u modified=%u uniforms=%u wetDraws=%u uvShaders=%u queuedRanges=%u queuedDraws=%u wetUniformDraws=%u sceneCaptures=%u sceneBindings=%u queueFlushes=%u",r,w,outdoor,rainAllowed,roadCalls.load(),drawCalls.load(),shaderCalls.load(),shaderChanged.load(),uniformHits.load(),wetDraws.load(),uvShaders.load(),queuedRanges.load(),queuedDraws.load(),wetUniformDraws.load(),sceneCaptures.load(),sceneBindings.load(),queueFlushes.load()); }
    }
   }
   reportFramebuffers();
