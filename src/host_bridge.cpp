@@ -308,6 +308,11 @@ void installShadowProbes(void* game,uintptr_t base){
  if(a)replaceSlot(base+0x82ff58,a,&staticShadowProbe,staticShadowOriginal);
  if(b)replaceSlot(base+0x82ff60,b,&storedShadowProbe,storedShadowOriginal);
 }
+void auditNativeImports(void* game,uintptr_t base){
+ struct Entry{const char* name;};
+ const Entry entries[]={{"glBindFramebuffer"},{"glBlitFramebuffer"},{"glFramebufferTexture2D"},{"glFramebufferRenderbuffer"},{"glCopyTexImage2D"},{"glCopyTexSubImage2D"},{"_ZN6CWorld19FindGroundZForCoordEff"},{"_ZN6CWorld21FindGroundZFor3DCoordEfffPbPP7CEntity"}};
+ for(const auto& e:entries){void* p=dlsym(game,e.name);runtimeLog("native audit %s address=%p",e.name,p);}
+}
 void installRoadBlend(void* game) {
  static bool attempted=false; if(attempted) return; attempted=true;
  auto road=reinterpret_cast<RoadFn>(dlsym(game,"_ZN9CRenderer11RenderRoadsEv"));
@@ -328,6 +333,7 @@ void installRoadBlend(void* game) {
  if(ok) {
   installQueueBridge(game,base);
   installShadowProbes(game,base);
+  auditNativeImports(game,base);
   auto source=reinterpret_cast<SourceFn>(dlsym(game,"glShaderSource"));
   bool shaderHook=replaceSlot(base+0x838340,source,&wetSource,sourceOriginal);
   runtimeLog("Wet shader source hook: %s",shaderHook?"installed":"rejected");
