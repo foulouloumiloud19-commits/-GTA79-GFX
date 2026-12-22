@@ -63,25 +63,40 @@ thread_local GLuint sceneTex=0;
 thread_local EGLContext sceneContext=EGL_NO_CONTEXT;
 thread_local int sceneW=0,sceneH=0;
 thread_local bool sceneReady=false;
-struct FboObservation { GLint id=0, viewport[4]={}; unsigned draws=0; };
+struct FboObservation { GLint id=0, viewport[4]={}, samples=0, read=0, program=0; unsigned draws=0,road=0,first=0,last=0; };
 thread_local std::vector<FboObservation> observedFbos;
+thread_local unsigned fboSequence=0;
 void observeFramebuffer(){
  static thread_local unsigned sample=0; if((++sample & 127u)!=0)return;
- GLint id=0,v[4]={};glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&id);glGetIntegerv(GL_VIEWPORT,v);
- for(auto &o:observedFbos)if(o.id==id && o.viewport[2]==v[2] && o.viewport[3]==v[3]){++o.draws;return;}
- if(observedFbos.size()<64){FboObservation o;o.id=id;std::memcpy(o.viewport,v,sizeof(v));o.draws=1;observedFbos.push_back(o);}
+ GLint id=0,v[4]={},read=0,program=0,samples=0;
+ glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&id);glGetIntegerv(GL_VIEWPORT,v);
+ glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_SAMPLES,&samples);
+ unsigned seq=++fboSequence;
+ for(auto &o:observedFbos)if(o.id==id && o.viewport[2]==v[2] && o.viewport[3]==v[3] && o.read==read){++o.draws;o.road+=inRoad;o.last=seq;return;}
+ if(observedFbos.size()<64){FboObservation o;o.id=id;std::memcpy(o.viewport,v,sizeof(v));o.draws=1;o.road=inRoad;o.read=read;o.program=program;o.samples=samples;o.first=o.last=seq;observedFbos.push_back(o);}
 }
 void reportFramebuffers(){
  static thread_local auto next=std::chrono::steady_clock::now();
  auto now=std::chrono::steady_clock::now();if(now<next)return;next=now+std::chrono::seconds(10);
- GLint previous=0;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previous);
+ GLint previous=0,draw=0;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previous);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+ runtimeLog("FBO report swap draw=%d read=%d context=%p",draw,previous,eglGetCurrentContext());
  for(const auto &o:observedFbos){
- GLint kind=0,name=0,samples=-1;GLenum status=0;
+ GLint kind=0,name=0,depth=0,depthName=0,stencil=0,level=0,rbW=0,rbH=0,rbFormat=0,rbSamples=0;GLenum status=0;
  if(o.id==0){glBindFramebuffer(GL_READ_FRAMEBUFFER,0);status=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);}
- else if(glIsFramebuffer(o.id)){glBindFramebuffer(GL_READ_FRAMEBUFFER,o.id);status=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);if(status==GL_FRAMEBUFFER_COMPLETE){glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&kind);if(kind!=GL_NONE)glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&name);}}
- runtimeLog("FBO candidate id=%d viewport=%dx%d sampledDraws=%u status=0x%x colorType=0x%x colorName=%d",o.id,o.viewport[2],o.viewport[3],o.draws,status,kind,name);
+ else if(glIsFramebuffer(o.id)){
+ glBindFramebuffer(GL_READ_FRAMEBUFFER,o.id);status=glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+ if(status==GL_FRAMEBUFFER_COMPLETE){
+ glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&kind);
+ if(kind!=GL_NONE)glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&name);
+ if(kind==GL_TEXTURE)glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,&level);
+ if(kind==GL_RENDERBUFFER){GLint old=0;glGetIntegerv(GL_RENDERBUFFER_BINDING,&old);glBindRenderbuffer(GL_RENDERBUFFER,name);glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_WIDTH,&rbW);glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_HEIGHT,&rbH);glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_INTERNAL_FORMAT,&rbFormat);glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_SAMPLES,&rbSamples);glBindRenderbuffer(GL_RENDERBUFFER,old);}
+ glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&depth);
+ if(depth!=GL_NONE)glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&depthName);
+ glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&stencil);
+ }}
+ runtimeLog("FBO id=%d read=%d viewport=%dx%d draws=%u road=%u first=%u last=%u program=%d samples=%d status=0x%x colorType=0x%x color=%d level=%d depthType=0x%x depth=%d stencil=0x%x rb=%dx%d format=0x%x rbSamples=%d",o.id,o.read,o.viewport[2],o.viewport[3],o.draws,o.road,o.first,o.last,o.program,o.samples,status,kind,name,level,depth,depthName,stencil,rbW,rbH,rbFormat,rbSamples);
  }
- glBindFramebuffer(GL_READ_FRAMEBUFFER,previous);observedFbos.clear();
+ glBindFramebuffer(GL_READ_FRAMEBUFFER,previous);observedFbos.clear();fboSequence=0;
 }
 void captureScene(EGLSurface surface) {
  EGLContext ctx=eglGetCurrentContext(); if(ctx!=sceneContext){sceneContext=ctx;sceneTex=0;sceneReady=false;sceneW=sceneH=0;}
@@ -110,6 +125,7 @@ SourceFn sourceOriginal=nullptr;
 void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GLint* lengths) {
  ++shaderCalls; if(!sourceOriginal) return;
  GLint type=0; glGetShaderiv(shader,GL_SHADER_TYPE,&type);
+ if(type==GL_VERTEX_SHADER && count>0 && strings){static std::atomic<unsigned> vertexReports{0};if(vertexReports.fetch_add(1)<64){std::string v;for(GLsizei i=0;i<count;++i)if(strings[i]){if(lengths&&lengths[i]>=0)v.append(strings[i],lengths[i]);else v+=strings[i];}runtimeLog("vertex shader=%u WorldPos=%d WorldNormal=%d ObjMatrix=%d ViewMatrix=%d",shader,v.find("WorldPos")!=std::string::npos,v.find("WorldNormal")!=std::string::npos,v.find("ObjMatrix")!=std::string::npos,v.find("ViewMatrix")!=std::string::npos);}}
  if(type!=GL_FRAGMENT_SHADER || count<=0 || !strings) { sourceOriginal(shader,count,strings,lengths); return; }
  std::string s;
  for(GLsizei i=0;i<count;++i) { if(!strings[i]) { sourceOriginal(shader,count,strings,lengths); return; } if(lengths && lengths[i]>=0) s.append(strings[i],static_cast<size_t>(lengths[i])); else s+=strings[i]; }
@@ -125,6 +141,7 @@ void wetSource(GLuint shader,GLsizei count,const GLchar* const* strings,const GL
   if(lower.find("tex")!=std::string::npos || lower.find("uv")!=std::string::npos) { uv=name; break; }
  }
  if(!uv.empty()) ++uvShaders;
+ static std::atomic<unsigned> sourceReports{0}; if(sourceReports.fetch_add(1)<64){runtimeLog("shader id=%u UV=%s WorldPos=%d WorldNormal=%d ObjMatrix=%d ViewMatrix=%d",shader,uv.c_str(),s.find("WorldPos")!=std::string::npos,s.find("WorldNormal")!=std::string::npos,s.find("ObjMatrix")!=std::string::npos,s.find("ViewMatrix")!=std::string::npos);}
  s+="\nuniform mediump float gtaWet;\nuniform mediump float gtaTime;\nuniform mediump float gtaRain;\nuniform sampler2D gtaScene;\nuniform highp vec2 gtaSceneSize;\nuniform mediump float gtaSceneOn;\nvoid main(){ gtaOriginalMain(); if(gtaWet>0.02){";
  if(!uv.empty()) {
   s+="highp vec2 p="+uv+"*vec2(0.48,0.22); highp vec2 cell=floor(p); highp vec2 f=fract(p); highp float seed=fract(sin(dot(cell,vec2(127.1,311.7)))*43758.5453); highp vec2 center=vec2(0.30+0.40*seed,0.40+0.20*fract(seed*17.37)); highp vec2 d=(f-center)/vec2(0.24,0.38); highp float edge=length(d)+0.10*sin(f.x*23.0+f.y*17.0)+0.06*sin(f.y*41.0); mediump float puddle=(1.0-smoothstep(0.75,1.0,edge))*step(0.78,seed)*smoothstep(0.30,0.90,gtaWet); highp vec2 q=fract(p*vec2(5.0,10.0))-0.5; highp float age=fract(gtaTime*0.8+fract(sin(dot(floor(p*vec2(5.0,10.0)),vec2(12.9,78.2)))*437.1)); mediump float ring=(1.0-smoothstep(0.008,0.025,abs(length(q)-age*0.42)))*(1.0-age); gl_FragColor.rgb*=1.0-0.12*gtaWet; gl_FragColor.rgb=mix(gl_FragColor.rgb,gl_FragColor.rgb*0.58+vec3(0.12,0.15,0.18),puddle*0.75); if(gtaSceneOn>0.5){ highp vec2 screen=gl_FragCoord.xy/gtaSceneSize; highp vec2 reflected=vec2(screen.x,0.95-screen.y)+vec2(ring*0.001*gtaRain,0.0); if(reflected.y>0.0 && reflected.y<1.0) gl_FragColor.rgb=mix(gl_FragColor.rgb,texture2D(gtaScene,clamp(reflected,0.0,1.0)).rgb,puddle*0.30); } gl_FragColor.rgb+=vec3(0.06,0.07,0.08)*ring*puddle*gtaRain;";
