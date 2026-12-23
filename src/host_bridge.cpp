@@ -479,7 +479,8 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
  }
  if(!host.swap) return EGL_FALSE;
  if(eglGetCurrentContext()==EGL_NO_CONTEXT || eglGetCurrentDisplay()!=display || eglGetCurrentSurface(EGL_DRAW)!=surface) return host.swap(display,surface);
- void* game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
+ static thread_local void* game=nullptr;
+ if(!game) game=dlopen("libGame.so",RTLD_NOW|RTLD_NOLOAD);
  if(game) {
   enableNativeGraphics(game);
   installRoadBlend(game);
@@ -501,7 +502,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
   }
   // Read-only runtime state probe; no unverified shader activation.
   static thread_local int lastState=-2147483647;
-  const void* state=dlsym(game,"gGameState");
+  static const void* state=dlsym(game,"gGameState");
   if(state) {
    int current;
    std::memcpy(&current,state,sizeof(current));
@@ -510,8 +511,8 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
     lastState=current;
    }
   }
-  const void* rain=dlsym(game,"_ZN8CWeather4RainE");
-  const void* wet=dlsym(game,"_ZN8CWeather8WetRoadsE");
+  static const void* rain=dlsym(game,"_ZN8CWeather4RainE");
+  static const void* wet=dlsym(game,"_ZN8CWeather8WetRoadsE");
   if(rain && wet) {
    float r,w;
    std::memcpy(&r,rain,sizeof(r));
@@ -520,9 +521,9 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
    // Never draw a fullscreen rain overlay without a validated world render pass.
    // Read-only area and cull-zone queries; never modify native weather.
    using Query = bool (*)();
-   auto outside = reinterpret_cast<Query>(dlsym(game,"_ZN5CGame25CanSeeOutSideFromCurrAreaEv"));
-   auto cameraDry = reinterpret_cast<Query>(dlsym(game,"_ZN10CCullZones9CamNoRainEv"));
-   auto playerDry = reinterpret_cast<Query>(dlsym(game,"_ZN10CCullZones12PlayerNoRainEv"));
+   static const auto outside = reinterpret_cast<Query>(dlsym(game,"_ZN5CGame25CanSeeOutSideFromCurrAreaEv"));
+   static const auto cameraDry = reinterpret_cast<Query>(dlsym(game,"_ZN10CCullZones9CamNoRainEv"));
+   static const auto playerDry = reinterpret_cast<Query>(dlsym(game,"_ZN10CCullZones12PlayerNoRainEv"));
    if(std::isfinite(r) && std::isfinite(w)) {
     // Fail closed if the area interface is unavailable.
     const bool outdoor = outside && outside();
@@ -535,7 +536,7 @@ extern "C" __attribute__((visibility("default"))) EGLBoolean gfxSwapBuffers(EGLD
   }
   reportFramebuffers();
   if(nativeWet && std::isfinite(*nativeWet) && *nativeWet>0.02f) captureScene(surface); else sceneReady=false;
-  dlclose(game);
+  // Retain engine handle for cached symbols.
  }
  return host.swap(display,surface);
 }
